@@ -222,10 +222,11 @@
    Returns {:reachable #{...} :unreachable #{...} :no-path-to-end #{...} :cycles [...]}
    with state IDs reverse-resolved to cell name keywords for readability.
    Join-aware: join names appear as regular states, join members are excluded."
-  [{:keys [cells edges dispatches joins]}]
-  (let [joins-map (or joins {})
+  [raw-workflow]
+  (let [{:keys [cells edges dispatches joins] :as workflow}
+        (wf/normalize-workflow raw-workflow)
+        joins-map (or joins {})
         join-members (set (mapcat :cells (vals joins-map)))
-        ;; Build state->names for reverse resolution
         state->names (merge
                       (into {}
                             (map (fn [[cell-name _]]
@@ -236,34 +237,7 @@
                                    [(wf/resolve-state-id join-name) join-name]))
                             joins-map))
         resolve-name (fn [sid] (get state->names sid sid))
-        ;; Build the FSM spec (same as compile-workflow, minus interceptors)
-        effective-dispatches (reduce (fn [acc [cell-name edge-def]]
-                                      (if (and (map? edge-def) (not (get acc cell-name)))
-                                        (let [cell-id (get cells cell-name)
-                                              c (when cell-id (cell/get-cell cell-id))]
-                                          (if-let [defaults (:default-dispatches c)]
-                                            (assoc acc cell-name defaults)
-                                            acc))
-                                        acc))
-                                    (or dispatches {})
-                                    edges)
-        ;; Add join default dispatches (filtered to edge keys)
-        join-default-dispatches [[:failure (fn [d] (some? (:mycelium/join-error d)))]
-                                 [:done    (fn [d] (not (:mycelium/join-error d)))]]
-        effective-dispatches (reduce (fn [acc [join-name _]]
-                                      (let [edge-def (get edges join-name)]
-                                        (if (and (map? edge-def) (not (get acc join-name)))
-                                          (let [edge-keys (set (keys edge-def))
-                                                filtered (filterv (fn [[label _]]
-                                                                    (contains? edge-keys label))
-                                                                  join-default-dispatches)]
-                                            (if (seq filtered)
-                                              (assoc acc join-name filtered)
-                                              acc))
-                                          acc)))
-                                    effective-dispatches
-                                    joins-map)
-        ;; Build FSM states for non-join-member cells
+        effective-dispatches (wf/effective-dispatches workflow)
         fsm-cell-states (into {}
                               (keep (fn [[cell-name cell-id]]
                                       (when-not (contains? join-members cell-name)
@@ -277,14 +251,13 @@
                                              :dispatches (wf/compile-edges edge-def dispatch-vec)}
                                             (when (:async? c) {:async? true}))]))))
                               cells)
-        ;; Build FSM states for joins (synthetic handler)
         fsm-join-states (into {}
                               (map (fn [[join-name _join-def]]
                                      (let [state-id     (wf/resolve-state-id join-name)
                                            edge-def     (get edges join-name)
                                            dispatch-vec (get effective-dispatches join-name)]
                                        [state-id
-                                        {:handler    (fn [_ data] data) ;; dummy for analysis
+                                        {:handler    (fn [_ data] data)
                                          :dispatches (wf/compile-edges edge-def dispatch-vec)}])))
                               joins-map)
         fsm-states (merge fsm-cell-states fsm-join-states)
@@ -294,7 +267,6 @@
              :unreachable    (set (map resolve-name (:unreachable analysis)))
              :no-path-to-end (set (map resolve-name (:no-path-to-end analysis)))
              :cycles         (mapv (fn [cycle] (mapv resolve-name cycle)) (:cycles analysis))}
-      ;; Every cell reads as unreachable when no :start exists — surface the cause.
       (v/missing-start-cell? (keys cells)) (assoc :missing-start true))))
 
 (defn- get-map-keys

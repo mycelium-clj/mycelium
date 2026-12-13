@@ -887,6 +887,32 @@
               state->cell
               grouped-cells))))
 
+(defn ^:no-doc normalize-workflow
+  "Expands workflow shorthand and error groups for validation, compilation, and analysis."
+  [raw-workflow]
+  (let [workflow (expand-pipeline raw-workflow)
+        error-groups (or (:error-groups workflow) {})
+        edges (if (seq error-groups)
+                (expand-error-group-edges (:edges workflow) error-groups)
+                (:edges workflow))
+        dispatches (if (seq error-groups)
+                     (inject-error-group-dispatches (:dispatches workflow) error-groups edges)
+                     (:dispatches workflow))]
+    (assoc workflow :edges edges :dispatches dispatches)))
+
+(defn ^:no-doc effective-dispatches
+  "Computes dispatch predicates in the same order for compilation and analysis."
+  [{:keys [cells edges dispatches joins timeouts]}]
+  (let [cell-ids (cells->ids cells)
+        timeouts-map (or timeouts {})
+        joins-map (or joins {})]
+    (merge (merge-default-dispatches
+            (inject-default-dispatches
+             (inject-timeout-dispatches dispatches timeouts-map edges)
+             edges)
+            edges cell-ids)
+           (compute-join-dispatches joins-map edges))))
+
 ;; ===== Constraint validation =====
 
 (defn- enumerate-workflow-paths
@@ -995,61 +1021,43 @@
   ([raw-workflow]
    (validate-workflow raw-workflow {}))
   ([raw-workflow opts]
-   (let [{:keys [cells edges dispatches joins input-schema]}
-         (expand-pipeline raw-workflow)]
+   (let [{:keys [cells edges dispatches joins input-schema] :as workflow}
+         (normalize-workflow raw-workflow)
+         error-groups (or (:error-groups raw-workflow) {})]
      (validate-cells-exist! cells)
-     (let [error-groups (or (:error-groups raw-workflow) {})
-           _            (when (seq error-groups)
-                          (validate-error-groups! error-groups cells))
-           edges        (if (seq error-groups)
-                          (expand-error-group-edges edges error-groups)
-                          edges)
-           dispatches   (if (seq error-groups)
-                          (inject-error-group-dispatches
-                           dispatches error-groups edges)
-                          dispatches)]
-       (validate-default-edges! edges)
-       (let [cell-ids        (cells->ids cells)
-             resolved        (resolve-cells cell-ids opts)
-             joins-map       (or joins {})
-             cell-names      (set (keys cell-ids))
-             join-names      (set (keys joins-map))
-             join-members    (set (mapcat :cells (vals joins-map)))
-             edge-cell-names (set/difference cell-names join-members)
-             valid-names     (set/union edge-cell-names join-names)]
-         (when input-schema
-           (v/validate-malli-schema! input-schema "input-schema" opts))
-         (when-let [resilience (:resilience raw-workflow)]
-           (resilience/validate-resilience! resilience cell-ids))
-         (when (seq joins-map)
-           (validate-join-defs! joins-map cell-ids edges)
-           (validate-join-output-conflicts! joins-map resolved))
-         (v/validate-edge-targets! edges valid-names)
-         (v/validate-reachability! edges valid-names)
-         (let [timeouts-map (or (:timeouts raw-workflow) {})
-               with-timeouts (inject-timeout-dispatches
-                              dispatches timeouts-map edges)
-               with-defaults (inject-default-dispatches with-timeouts edges)
-               join-dispatches (compute-join-dispatches joins-map edges)
-               effective-dispatches
-               (merge (merge-default-dispatches
-                       with-defaults edges cell-ids)
-                      join-dispatches)]
-           (v/validate-dispatch-coverage! edges effective-dispatches))
-         (when-let [transforms (:transforms raw-workflow)]
-           (validate-transforms! transforms cells edges opts))
-         (let [resolved-transforms
-               (some-> (:transforms raw-workflow)
-                       (resolve-transforms opts))]
-           (validate-schema-chain!
-            edges resolved joins-map resolved-transforms))
-         (when-let [timeouts (:timeouts raw-workflow)]
-           (validate-timeouts! timeouts cells edges))
-         (when-let [constraints (:constraints raw-workflow)]
-           (validate-constraints! constraints edges))
-         resolved)))))
-
-;; ===== Edge transform validation & compilation =====
+     (when (seq error-groups)
+       (validate-error-groups! error-groups cells))
+     (validate-default-edges! edges)
+     (let [cell-ids        (cells->ids cells)
+           resolved        (resolve-cells cell-ids opts)
+           joins-map       (or joins {})
+           cell-names      (set (keys cell-ids))
+           join-names      (set (keys joins-map))
+           join-members    (set (mapcat :cells (vals joins-map)))
+           edge-cell-names (set/difference cell-names join-members)
+           valid-names     (set/union edge-cell-names join-names)]
+       (when input-schema
+         (v/validate-malli-schema! input-schema "input-schema" opts))
+       (when-let [resilience (:resilience raw-workflow)]
+         (resilience/validate-resilience! resilience cell-ids))
+       (when (seq joins-map)
+         (validate-join-defs! joins-map cell-ids edges)
+         (validate-join-output-conflicts! joins-map resolved))
+       (v/validate-edge-targets! edges valid-names)
+       (v/validate-reachability! edges valid-names)
+       (v/validate-dispatch-coverage! edges (effective-dispatches workflow))
+       (when-let [transforms (:transforms raw-workflow)]
+         (validate-transforms! transforms cells edges opts))
+       (let [resolved-transforms
+             (some-> (:transforms raw-workflow)
+                     (resolve-transforms opts))]
+         (validate-schema-chain!
+          edges resolved joins-map resolved-transforms))
+       (when-let [timeouts (:timeouts raw-workflow)]
+         (validate-timeouts! timeouts cells edges))
+       (when-let [constraints (:constraints raw-workflow)]
+         (validate-constraints! constraints edges))
+       resolved))))
 
 (defn- validate-transform-spec!
   "Validates a single transform spec {:fn f, :schema {:input [...] :output [...]}}."
@@ -1265,16 +1273,10 @@
   ([workflow] (compile-workflow workflow {}))
   ([raw-workflow opts]
    (let [{:keys [cells edges dispatches joins] :as workflow}
-         (expand-pipeline raw-workflow)
+         (normalize-workflow raw-workflow)
          resolved (validate-workflow workflow opts)
          ;; Expand error groups before other processing.
          error-groups (or (:error-groups workflow) {})
-           edges        (if (seq error-groups)
-                          (expand-error-group-edges edges error-groups)
-                          edges)
-           dispatches   (if (seq error-groups)
-                          (inject-error-group-dispatches dispatches error-groups edges)
-                          dispatches)
            ;; Normalize cells to {name → cell-id} for compilation
            cell-ids (cells->ids cells)
            cell-params (cells->params cells)
@@ -1283,11 +1285,7 @@
          join-members (set (mapcat :cells (vals joins-map)))
          ;; Merge timeout, default, and join dispatches
          timeouts-map       (or (:timeouts workflow) {})
-         with-timeouts      (inject-timeout-dispatches dispatches timeouts-map edges)
-         with-defaults      (inject-default-dispatches with-timeouts edges)
-         join-dispatches    (compute-join-dispatches joins-map edges)
-         effective-dispatches (merge (merge-default-dispatches with-defaults edges cell-ids)
-                                     join-dispatches)
+         effective-dispatches (effective-dispatches workflow)
          ;; Build state->cell map for non-join-member cells
          state->cell (into {}
                            (keep (fn [[cell-name _]]
