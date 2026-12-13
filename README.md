@@ -906,6 +906,8 @@ See the accumulated data shape at each point in a workflow:
 
 Also available as `myc/infer-workflow-schema`. Handles branching (union of all incoming paths), joins (union of member outputs), and per-transition output schemas.
 
+For validation findings as data, use `mycelium.workflow/schema-chain-report`. It returns `{:errors [...] :requires {cell #{keys}} :established {cell #{keys}}}` without throwing for missing-key findings. Each error includes the path that reaches the cell without its required keys; `:established` contains the keys available on every path to a cell. Compilation uses the same report and includes those paths in schema-chain errors.
+
 ### Enumerate Workflow Paths
 
 ```clojure

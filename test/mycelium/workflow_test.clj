@@ -667,3 +667,125 @@
                  {:cells {:start    :test/parse-body
                           :validate :test/validate-envelope}
                   :edges {:start :validate :validate :end}})))))
+
+
+(deftest schema-chain-error-names-the-path-that-fails-test
+  (defmethod cell/cell-spec :test/branching-producer [_]
+    {:id :test/branching-producer
+     :handler (fn [_ data] data)
+     :schema {:input [:map [:x :int]]
+              :output [:per-transition {:next [:map [:a-val :int]]
+                                        :skip [:map]}]}})
+  (defmethod cell/cell-spec :test/needs-a-val [_]
+    {:id :test/needs-a-val
+     :handler (fn [_ data] data)
+     :schema {:input [:map [:a-val :int]]
+              :output [:map [:a-val :int]]}})
+  (defmethod cell/cell-spec :test/passthrough [_]
+    {:id :test/passthrough
+     :handler (fn [_ data] data)
+     :schema {:input [:map] :output [:map]}})
+  (let [workflow {:cells {:start :test/branching-producer
+                          :hop :test/passthrough
+                          :step-2 :test/needs-a-val}
+                  :edges {:start {:next :step-2 :skip :hop}
+                          :hop {:on :step-2}
+                          :step-2 {:ok :end}}
+                  :dispatches {:start [[:next (fn [d] (:go d))]
+                                       [:skip (constantly true)]]
+                               :hop [[:on (constantly true)]]
+                               :step-2 [[:ok (constantly true)]]}}
+        report (wf/schema-chain-report workflow)]
+    (is (= [[:start :hop :step-2]] (map :path (:errors report))))
+    (is (= #{:a-val} (:missing-keys (first (:errors report)))))
+    (is (= #{:x} (get-in report [:established :step-2])))
+    (is (thrown-with-msg? Exception #"\[:start :hop :step-2\]"
+          (wf/compile-workflow workflow)))))
+
+(deftest schema-chain-report-says-what-each-node-can-rely-on-test
+  (register-cells!)
+  (let [report (wf/schema-chain-report
+                {:cells {:start :test/cell-a :step-b :test/cell-b :step-c :test/cell-c}
+                 :edges {:start {:success :step-b :failure :error}
+                         :step-b {:success :step-c}
+                         :step-c {:done :end}}
+                 :dispatches {:start [[:success (fn [d] (:a-done d))]
+                                      [:failure (fn [d] (not (:a-done d)))]]
+                              :step-b [[:success (constantly true)]]
+                              :step-c [[:done (constantly true)]]}})]
+    (is (= [] (:errors report)))
+    (is (= #{:a-done} (get-in report [:requires :step-b])))
+    (is (= #{:b-done} (get-in report [:requires :step-c])))
+    (is (= #{:x :a-done} (get-in report [:established :step-b])))
+    (is (= #{:x :a-done :b-done} (get-in report [:established :step-c])))))
+
+(defn- register-report-cell
+  [id input output]
+  (defmethod cell/cell-spec id [_]
+    {:id id
+     :handler (fn [_ data] data)
+     :schema {:input input :output output}}))
+
+(deftest schema-chain-report-contains-all-errors-test
+  (register-report-cell :test/report-start [:map [:x :int]] [:map])
+  (register-report-cell :test/report-needs-a [:map [:a :int]] [:map])
+  (register-report-cell :test/report-needs-b [:map [:b :int]] [:map])
+  (let [workflow {:cells {:start :test/report-start
+                          :need-a :test/report-needs-a
+                          :need-b :test/report-needs-b}
+                  :edges {:start {:a :need-a :b :need-b}
+                          :need-a :end
+                          :need-b :end}
+                  :dispatches {:start [[:a (constantly true)]
+                                       [:b (constantly false)]]}}
+        report (wf/schema-chain-report workflow)
+        error (try (wf/compile-workflow workflow)
+                   nil
+                   (catch clojure.lang.ExceptionInfo e e))]
+    (is (= 2 (count (:errors report))))
+    (is (= #{[:start :need-a] [:start :need-b]}
+           (set (map :path (:errors report)))))
+    (is (= 2 (count (:errors (ex-data error)))))))
+
+(deftest schema-chain-report-uses-normalization-and-transforms-test
+  (register-report-cell :test/report-raw [:map] [:map [:raw :int]])
+  (register-report-cell :test/report-value [:map [:value :int]] [:map])
+  (let [report (wf/schema-chain-report
+                {:cells {:start :test/report-raw :next :test/report-value}
+                 :pipeline [:start :next]
+                 :error-groups {:main {:cells [:start] :on-error :next}}
+                 :transforms {:next {:input {:fn #(assoc % :value (:raw %))
+                                             :schema {:input [:map [:raw :int]]
+                                                      :output [:map [:value :int]]}}}}})]
+    (is (= [] (:errors report)))
+    (is (= #{:raw} (get-in report [:requires :next])))
+    (is (contains? (:established report) :next))))
+
+(deftest schema-chain-report-handles-joins-test
+  (register-report-cell :test/report-join-start [:map] [:map [:x :int] [:y :int]])
+  (register-report-cell :test/report-join-a [:map [:x :int]] [:map [:a-out :int]])
+  (register-report-cell :test/report-join-b [:map [:y :int]] [:map [:b-out :int]])
+  (register-report-cell :test/report-join-after [:map [:a-out :int] [:b-out :int]] [:map])
+  (let [report (wf/schema-chain-report
+                {:cells {:start :test/report-join-start
+                         :a :test/report-join-a
+                         :b :test/report-join-b
+                         :after :test/report-join-after}
+                 :joins {:gather {:cells [:a :b]}}
+                 :edges {:start :gather :gather :after :after :end}})]
+    (is (= [] (:errors report)))
+    (is (= #{:x} (get-in report [:requires :a])))
+    (is (= #{:y} (get-in report [:requires :b])))
+    (is (= #{:a-out :b-out} (get-in report [:requires :after])))
+    (is (contains? (get-in report [:established :after]) :a-out))
+    (is (contains? (get-in report [:established :after]) :b-out))))
+
+(deftest schema-chain-report-excludes-optional-inputs-test
+  (register-report-cell :test/report-optional
+                        [:map [:x :int] [:y {:optional true} :int]]
+                        [:map])
+  (let [report (wf/schema-chain-report
+                {:cells {:start :test/report-optional}
+                 :pipeline [:start]})]
+    (is (= #{:x} (get-in report [:requires :start])))
+    (is (= [] (:errors report)))))

@@ -535,6 +535,9 @@ Catch structural problems before any code runs:
 
 ;; Schema chain — see what keys are available at each cell
 (dev/infer-workflow-schema workflow-def)
+
+;; Missing-key findings as data, each with its failing path
+(mycelium.workflow/schema-chain-report workflow-def)
 ;; => {:start   {:available-before #{:x}, :adds #{:result}, :available-after #{:x :result}}
 ;;     :process {:available-before #{:x :result}, :adds #{:total}, ...}}
 

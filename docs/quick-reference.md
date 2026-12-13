@@ -808,6 +808,11 @@ Declare compile-time path invariants checked against terminal paths and cycle wi
 (dev/infer-workflow-schema workflow-def)
 ;; => {:start  {:available-before #{:x}, :adds #{:result}, :available-after #{:x :result}}
 ;;     :step2  {:available-before #{:x :result}, :adds #{:total}, ...}}
+
+;; Schema findings as data, with a path on every missing-key error
+(require '[mycelium.workflow :as wf])
+(wf/schema-chain-report workflow-def)
+;; => {:errors [...] :requires {cell #{keys}} :established {cell #{keys}}}
 ```
 
 ```clojure
