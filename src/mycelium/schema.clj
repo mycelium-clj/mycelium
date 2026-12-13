@@ -386,19 +386,17 @@
 (defn make-post-interceptor
   "Creates a Maestro post-interceptor that validates output schemas and appends
    trace entries for diagnostics.
-   Uses :last-state-id to look up the cell that just ran.
-   `state->edge-targets` maps state-id → {target-state-id → transition-label},
-   used to infer which transition was taken from :current-state-id (set by Maestro
-   after dispatch evaluation).
+   Uses :last-state-id to look up the cell that just ran and Maestro's
+   :last-transition to select label-specific validation, transforms, and traces.
    `state->names` maps resolved-state-id → cell-name keyword for human-readable traces.
    `opts` — optional map:
      `:coerce?`  — when true, coerces output data before validation.
      `:on-trace` — callback `(fn [trace-entry])` called after each cell completes.
      `:validate` — :strict (default), :warn, or :off.
    Skips terminal states."
-  ([state->cell state->edge-targets state->names]
-   (make-post-interceptor state->cell state->edge-targets state->names {}))
-  ([state->cell state->edge-targets state->names opts]
+  ([state->cell state->names]
+   (make-post-interceptor state->cell state->names {}))
+  ([state->cell state->names opts]
    (let [coerce?           (:coerce? opts)
          on-trace          (:on-trace opts)
          output-transforms (:output-transforms opts)
@@ -409,9 +407,7 @@
                  (contains? terminal-states state-id))
            fsm-state
            (if-let [cell (get state->cell state-id)]
-             (let [transition (when state->edge-targets
-                                (get-in state->edge-targets
-                                        [state-id (:current-state-id fsm-state)]))
+             (let [transition (:last-transition fsm-state)
                    data       (:data fsm-state)
                    skip-validation? (or (= :off validate-mode)
                                         (:mycelium/resilience-error data)

@@ -179,7 +179,7 @@
        :schema  {:input  [:map [:x :int]]
                  :output [:map [:y :int]]}})
     (let [state->cell {:test/int-cell (cell/get-cell! :test/int-cell)}
-          post        (schema/make-post-interceptor state->cell nil nil {:coerce? true})
+          post        (schema/make-post-interceptor state->cell nil {:coerce? true})
           fsm-state   {:last-state-id    :test/int-cell
                        :current-state-id :some/next
                        :data             {:y 949.0}
@@ -199,7 +199,7 @@
        :schema  {:input  [:map [:x :int]]
                  :output [:map [:y :int]]}})
     (let [state->cell {:test/int-cell (cell/get-cell! :test/int-cell)}
-          post        (schema/make-post-interceptor state->cell nil nil {:coerce? true})
+          post        (schema/make-post-interceptor state->cell nil {:coerce? true})
           fsm-state   {:last-state-id    :test/int-cell
                        :current-state-id :some/next
                        :data             {:y "bad"}

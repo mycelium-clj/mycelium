@@ -82,7 +82,7 @@
   "Compiles edge definitions into Maestro dispatch pairs.
    If edges is a keyword → unconditional dispatch to that target.
    If edges is a map → uses dispatch-vec (vector of [label pred] pairs) to
-   produce ordered [[target pred] ...] matching Maestro's format.
+   produce ordered [[target pred label] ...] matching Maestro's format.
    :default dispatches are always placed last to ensure catch-all semantics."
   [edges dispatch-vec]
   (if (keyword? edges)
@@ -95,7 +95,7 @@
                 (when-not target
                   (throw (ex-info (str "No edge target for dispatch label " label)
                                   {:label label})))
-                [(resolve-state-id target) pred]))
+                [(resolve-state-id target) pred label]))
             ordered))))
 
 ;; ===== Schema key utilities =====
@@ -1259,21 +1259,6 @@
 
 ;; ===== Compilation =====
 
-(defn- build-edge-targets
-  "Builds a reverse map from edge definitions for the post-interceptor.
-   Returns {resolved-state-id → {resolved-target-state-id → transition-label}}.
-   Used to infer which transition was taken from the dispatch target."
-  [edges]
-  (into {}
-    (keep (fn [[cell-name edge-def]]
-            (when (map? edge-def)
-              [(resolve-state-id cell-name)
-               (into {}
-                 (map (fn [[label target]]
-                        [(resolve-state-id target) label]))
-                 edge-def)])))
-    edges))
-
 (defn compile-workflow
   "Compiles a workflow definition into a Maestro FSM.
    Returns the compiled (ready-to-run) FSM."
@@ -1365,8 +1350,6 @@
                                        [state-id (update cell :handler wrap-handler-with-propagation)]))
                              state->cell)
                        state->cell)
-         ;; Build state->edge-targets for post-interceptor transition lookup
-         state->edge-targets (build-edge-targets edges)
          ;; Build state->names for human-readable trace entries
          state->names (merge
                        (into {}
@@ -1414,7 +1397,7 @@
                           transform-maps (assoc :input-transforms  (:input transform-maps)
                                                 :output-transforms (:output transform-maps))))
          schema-pre  (schema/make-pre-interceptor state->cell schema-opts)
-         schema-post (schema/make-post-interceptor state->cell state->edge-targets state->names schema-opts)
+         schema-post (schema/make-post-interceptor state->cell state->names schema-opts)
          pre  (if-let [custom-pre (:pre opts)]
                 (fn [fsm-state resources]
                   (-> (schema-pre fsm-state resources)

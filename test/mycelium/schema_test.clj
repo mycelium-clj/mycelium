@@ -89,7 +89,7 @@
   (testing "Post interceptor passes valid output through"
     (register-test-cell!)
     (let [state->cell {:test/cell-a (cell/get-cell! :test/cell-a)}
-          post        (schema/make-post-interceptor state->cell nil nil)
+          post        (schema/make-post-interceptor state->cell nil)
           fsm-state   {:last-state-id    :test/cell-a
                        :current-state-id :some/next
                        :data             {:x 10 :y 42}
@@ -102,7 +102,7 @@
   (testing "Post interceptor catches invalid output → redirects to ::fsm/error"
     (register-test-cell!)
     (let [state->cell {:test/cell-a (cell/get-cell! :test/cell-a)}
-          post        (schema/make-post-interceptor state->cell nil nil)
+          post        (schema/make-post-interceptor state->cell nil)
           fsm-state   {:last-state-id    :test/cell-a
                        :current-state-id :some/next
                        :data             {:x 10}
@@ -211,23 +211,22 @@
       ;; Data matches neither schema — should fail
       (is (some? (schema/validate-output cell {:x 1}))))))
 
-;; ===== Post interceptor with per-transition schema + edge targets =====
+;; ===== Post interceptor with per-transition schema + Maestro labels =====
 
 (deftest post-interceptor-per-transition-passes-test
-  (testing "Post interceptor infers transition from :current-state-id to select correct schema"
+  (testing "Post interceptor uses :last-transition to select correct schema"
     (register-per-transition-cell!)
     (let [state->cell        {:test/pt-cell (cell/get-cell! :test/pt-cell)}
-          ;; Reverse map: state → {target → label}
-          state->edge-targets {:test/pt-cell {:some/success-target :success
-                                              :some/failure-target :failure}}
-          post                (schema/make-post-interceptor state->cell state->edge-targets nil)
+          post                (schema/make-post-interceptor state->cell nil)
           ;; :success path — current-state-id is success target
           fsm-state-s {:last-state-id    :test/pt-cell
                        :current-state-id :some/success-target
+                       :last-transition    :success
                        :data             {:y 42}}
           ;; :failure path — current-state-id is failure target
           fsm-state-f {:last-state-id    :test/pt-cell
                        :current-state-id :some/failure-target
+                       :last-transition    :failure
                        :data             {:error-message "oops"}}
           result-s (post fsm-state-s {})
           result-f (post fsm-state-f {})]
@@ -239,12 +238,11 @@
   (testing "Post interceptor rejects data that doesn't match transition-selected schema"
     (register-per-transition-cell!)
     (let [state->cell        {:test/pt-cell (cell/get-cell! :test/pt-cell)}
-          state->edge-targets {:test/pt-cell {:some/success-target :success
-                                              :some/failure-target :failure}}
-          post                (schema/make-post-interceptor state->cell state->edge-targets nil)
+          post                (schema/make-post-interceptor state->cell nil)
           ;; Routed to success target but :y is wrong type
           fsm-state   {:last-state-id    :test/pt-cell
                        :current-state-id :some/success-target
+                       :last-transition    :success
                        :data             {:y "not-int"}}
           result      (post fsm-state {})]
       (is (= ::fsm/error (:current-state-id result))))))
@@ -282,7 +280,7 @@
     (register-test-cell!)
     (let [state->cell   {:test/cell-a (cell/get-cell! :test/cell-a)}
           state->names  {:test/cell-a :my-cell}
-          post          (schema/make-post-interceptor state->cell nil state->names)
+          post          (schema/make-post-interceptor state->cell state->names)
           fsm-state     {:last-state-id    :test/cell-a
                          :current-state-id :some/next
                          :data             {:x 10 :y 42}
@@ -296,14 +294,14 @@
         (is (= {:x 10 :y 42} (:data entry)))))))
 
 (deftest post-interceptor-trace-with-transition-test
-  (testing "Post interceptor trace entry includes transition label from edge targets"
+  (testing "Post interceptor trace entry includes Maestro transition label"
     (register-per-transition-cell!)
     (let [state->cell         {:test/pt-cell (cell/get-cell! :test/pt-cell)}
-          state->edge-targets {:test/pt-cell {:some/success-target :success}}
           state->names        {:test/pt-cell :checker}
-          post                (schema/make-post-interceptor state->cell state->edge-targets state->names)
+          post                (schema/make-post-interceptor state->cell state->names)
           fsm-state           {:last-state-id    :test/pt-cell
                                :current-state-id :some/success-target
+                       :last-transition    :success
                                :data             {:y 42}
                                :trace            []}
           result              (post fsm-state {})]
@@ -316,7 +314,7 @@
     (register-test-cell!)
     (let [state->cell  {:test/cell-a (cell/get-cell! :test/cell-a)}
           state->names {:test/cell-a :step}
-          post         (schema/make-post-interceptor state->cell nil state->names)
+          post         (schema/make-post-interceptor state->cell state->names)
           fsm-state    {:last-state-id    :test/cell-a
                         :current-state-id :some/next
                         :data             {:x 10 :y 42 :mycelium/trace [{:cell :prev}]}
@@ -330,7 +328,7 @@
     (register-test-cell!)
     (let [state->cell  {:test/cell-a (cell/get-cell! :test/cell-a)}
           state->names {:test/cell-a :failing}
-          post         (schema/make-post-interceptor state->cell nil state->names)
+          post         (schema/make-post-interceptor state->cell state->names)
           ;; data missing :y — will fail output validation
           fsm-state    {:last-state-id    :test/cell-a
                         :current-state-id :some/next
@@ -394,7 +392,7 @@
     (let [state->cell {:test/cell-a (cell/get-cell! :test/cell-a)}
           compiled    (schema/pre-compile-schemas state->cell)
           pre         (schema/make-pre-interceptor compiled)
-          post        (schema/make-post-interceptor compiled nil nil)]
+          post        (schema/make-post-interceptor compiled nil)]
       ;; Pre: valid data passes
       (let [fsm-state {:current-state-id :test/cell-a :data {:x 10} :trace []}]
         (is (= fsm-state (pre fsm-state {}))))

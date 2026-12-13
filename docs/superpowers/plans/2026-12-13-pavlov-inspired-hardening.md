@@ -18,7 +18,7 @@
 - Existing two-element Maestro dispatches and inline WorkflowStore operations remain supported; queued claim/store protocols change as specified.
 - Do not introduce Pavlov as a dependency, mutable label side channels, or exactly-once claims.
 - Do not push either repository without separate approval. Leave unrelated untracked files untouched.
-- Use `clojure -Sdeps '{:override-deps {io.github.yogthos/maestro {:local/root "/Users/yogthos/src/mycelium-clj/mycelium/.worktrees/maestro"}}}' -M:test ...` for Mycelium tests until the Maestro commit is remotely available.
+- Use `clojure -Sdeps '{:aliases {:local-maestro {:override-deps {io.github.yogthos/maestro {:local/root "/Users/yogthos/src/mycelium-clj/mycelium/.worktrees/maestro"}}}}}' -M:local-maestro:test ...` for Mycelium tests until the Maestro commit is remotely available.
 
 ## Review Focus
 
@@ -34,7 +34,7 @@
 
 **Files:**
 - Modify: `/Users/yogthos/src/mycelium-clj/mycelium/.worktrees/maestro/src/maestro/core.cljc`
-- Modify: `/Users/yogthos/src/mycelium-clj/mycelium/.worktrees/maestro/test/maestro/core_test.clj`
+- Modify: `/Users/yogthos/src/mycelium-clj/mycelium/.worktrees/maestro/test/maestro/core_test.cljc`
 - Modify: `/Users/yogthos/src/mycelium-clj/mycelium/.worktrees/maestro/README.md` if dispatch syntax is documented there
 - Create: `test/mycelium/transition_identity_test.clj`
 - Modify: `test/mycelium/schema_test.clj`, `error_messages_test.clj`, and `coercion_test.clj` for the post-interceptor signature
