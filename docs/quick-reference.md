@@ -693,7 +693,7 @@ Per-transition schemas are validated based on which dispatch matched. The schema
 
 ## Constraints
 
-Declare compile-time path invariants that are checked against all enumerated paths:
+Declare compile-time path invariants checked against terminal paths and cycle witnesses:
 
 ```clojure
 {:constraints [{:type :must-follow,      :if :flag-missing, :then :apply-tags}
@@ -704,14 +704,16 @@ Declare compile-time path invariants that are checked against all enumerated pat
 
 | Type | Meaning |
 |------|---------|
-| `:must-follow` | If `:if` cell appears on a path, `:then` cell must appear later on that path |
+| `:must-follow` | If `:if` runs, `:then` must follow; then-free cycles reachable from `:if` are violations |
 | `:must-precede` | `:cell` must appear before `:before` on every path containing `:before` |
 | `:never-together` | All listed `:cells` must never appear on the same path |
 | `:always-reachable` | `:cell` must appear on every path that reaches `:end` (ignores `:error`/`:halt` paths) |
 
 - Constraints reference **workflow cell names** (including join names), not join member cells or cell registry IDs
 - `:always-reachable` passes vacuously if no paths reach `:end` (all paths go to `:error`/`:halt`)
-- Violations throw at compile time with the specific path that violates the constraint
+- Violations throw at compile time with structured `:path` or `:cycle` evidence
+- `:must-precede`, `:never-together`, and `:always-reachable` retain finite-path safety semantics
+- Exploration defaults to 10,000 states; truncation throws, and `:constraint-max-states` in compilation options adjusts the limit
 
 ## Compile-Time Validation
 
@@ -722,7 +724,7 @@ Declare compile-time path invariants that are checked against all enumerated pat
 - **Reachability** — every cell and join must be reachable from `:start`
 - **Dispatch coverage** — every edge label must have a dispatch predicate, and vice versa
 - **Schema chain** — each cell's input keys must be available from upstream outputs (join-aware)
-- **Constraints** — path invariants checked against all enumerated paths (see Constraints)
+- **Constraints** — path invariants checked against bounded terminal-path and cycle exploration (see Constraints)
 - **Graph timeouts** — timeout cells exist, values are positive integers, cells have `:timeout` edge
 - **Error groups** — grouped cells exist, error handler exists, no cell in multiple groups
 - **Resilience validation** — policy keys valid, referenced cells exist, timeout-ms positive
@@ -788,8 +790,8 @@ Declare compile-time path invariants that are checked against all enumerated pat
                :dispatches [[:found (fn [d] (:profile d))]
                             [:not-found (fn [d] (:error d))]]}})
 
-;; Enumerate all paths from :start to terminal states
-(dev/enumerate-paths workflow-def)
+;; Enumerate simple terminal paths; metadata contains :cycles and :truncated
+(dev/enumerate-paths workflow-def {:max-states 10000})
 
 ;; Generate DOT graph for visualization
 (dev/workflow->dot workflow-def)
@@ -980,6 +982,9 @@ Implement the protocol for your persistence backend (DB, Redis, etc.):
   (save-workflow! [_ session-id data] ...)
   (load-workflow [_ session-id] ...)
   (delete-workflow! [_ session-id] ...)
+  (claim-workflow! [_ session-id] ...)
+  (save-workflow-if-version! [_ session-id expected-version data] ...)
+  (delete-workflow-if-version! [_ session-id expected-version] ...)
   (list-workflows [_] ...))
 ```
 
@@ -987,6 +992,7 @@ Implement the protocol for your persistence backend (DB, Redis, etc.):
 - On resume completion: state deleted from store automatically
 - On re-halt: store updated with new state, same session ID reused
 - Custom session IDs: `(store/run-with-store compiled res data s {:session-id "my-id"})`
+- Queue-backed resume uses monotonic session versions and conditional writes; deletions retain version tombstones, and stale workers settle as `:mycelium/superseded` without retrying
 
 ## Queue API
 
@@ -1006,7 +1012,7 @@ in-memory queue is zero-config; swap to Postgres via
                {:run-at (+ (System/currentTimeMillis) 60000)   ;; schedule
                 :max-attempts 3}))
 (let [task (q/claim! queue "worker-1")]
-  (q/complete! queue (:task-id task) "worker-1" {:ok true}))
+  (q/complete! queue (:task-id task) "worker-1" (:claim-id task) {:ok true}))
 
 ;; Worker loop
 (def worker (myc/start-worker queue workflows resources
@@ -1034,10 +1040,10 @@ in-memory queue is zero-config; swap to Postgres via
 | `q/memory-queue` | Create in-memory queue (opts: `:claim-timeout-ms`, `:max-attempts`, `:max-dead-letters`) |
 | `myc/enqueue-workflow` | Submit workflow for async execution (`:run-at` for scheduling) |
 | `q/claim!` | Atomically claim next task with lease |
-| `q/complete!` | Complete task (fenced by worker-id + lease) |
+| `q/complete!` | Complete task (fenced by worker-id + claim-id + live lease) |
 | `q/fail!` | Fail task, re-queue with backoff (1s, 2s, 4s... capped at 60s) |
-| `q/heartbeat!` | Extend lease for long-running tasks |
-| `q/claimed?` | Check if worker still holds valid claim |
+| `q/heartbeat!` | Extend lease using the exact claim ID |
+| `q/claimed?` | Check both claim IDs and the live lease before side effects |
 | `q/queue-depth` | Count pending + claimed tasks |
 | `q/dead-lettered` | Inspect tasks that exhausted all retries |
 | `myc/start-worker` | Start claim→execute→complete/fail loop (opts: `:poll-ms`, `:heartbeat-ms`, `:on-halt`) |

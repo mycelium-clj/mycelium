@@ -94,7 +94,7 @@
        :schema  {:input [:map [:a-done :boolean]] :output [:map [:result :int]]}})
     (let [state->cell {:test/step-b (cell/get-cell! :test/step-b)}
           state->names {:test/step-b :step-b}
-          post (schema/make-post-interceptor state->cell nil state->names)
+          post (schema/make-post-interceptor state->cell state->names)
           ;; Simulate: step-a already ran (its trace entry is in data)
           fsm-state {:last-state-id    :test/step-b
                      :current-state-id :some/next
@@ -170,7 +170,7 @@
        :schema  {:input [:map [:a-done :boolean]] :output [:map [:result :int]]}})
     (let [state->cell {:test/step-b (cell/get-cell! :test/step-b)}
           state->names {:test/step-b :step-b}
-          post (schema/make-post-interceptor state->cell nil state->names)
+          post (schema/make-post-interceptor state->cell state->names)
           fsm-state {:last-state-id    :test/step-b
                      :current-state-id :some/next
                      :data {:a-done true}

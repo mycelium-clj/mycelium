@@ -32,36 +32,37 @@
     "Atomically claim the next available task.
 
     Returns a task map with :task-id, :workflow-name, :data, :attempt, :worker-id,
+    and a fresh :claim-id,
     or nil if no tasks are available. Claim includes a lease — if the worker
     doesn't call heartbeat! or complete!/fail! within the lease timeout, the
     task becomes available for other workers.")
 
   (complete!
-    [queue task-id worker-id result]
+    [queue task-id worker-id claim-id result]
     "Mark a claimed task as completed successfully.
-    Only succeeds if the worker-id matches the current claim holder
-    and the lease has not expired. Otherwise it's a no-op.")
+    Only succeeds when worker-id and claim-id match the current claim holder
+    and the lease is live. Returns true on success and false otherwise.")
 
   (fail!
-    [queue task-id worker-id error]
+    [queue task-id worker-id claim-id error]
     "Mark a claimed task as failed.
-    Only succeeds if the worker-id matches the current claim holder
-    and the lease has not expired. Otherwise it's a no-op.
+    Only succeeds when worker-id and claim-id match the current claim holder
+    and the lease is live. Returns true on success and false otherwise.
     If attempts < max-attempts, the task is re-queued for retry
     with exponential backoff (1s, 2s, 4s, ... capped at 60s).
     If attempts exhausted, the task is dead-lettered (removed from queue).
     `error` should be a Throwable or ex-info.")
 
   (heartbeat!
-    [queue task-id worker-id]
+    [queue task-id worker-id claim-id]
     "Refresh the claim lease for a running task, preventing expiry.
-    Only succeeds if the worker-id matches the current claim holder
-    and the lease has not expired. Otherwise it's a no-op.")
+    Only succeeds when worker-id and claim-id match the current claim holder
+    and the lease is live. Returns true on success and false otherwise.")
 
   (claimed?
-    [queue task-id worker-id]
-    "Returns true if the task is currently claimed by worker-id
-    and the lease has not expired. Used by workers to guard side
+    [queue task-id worker-id claim-id]
+    "Returns true only when worker-id and claim-id match the current claim
+    and the lease is live. Used by workers to guard side
     effects (e.g., store writes) before completing/failing a task.")
 
   (queue-depth
@@ -152,6 +153,7 @@
                         :seq            (swap! seq-counter inc)
                         :state          :pending
                         :worker-id      nil
+                        :claim-id       nil
                         :claimed-at     nil
                         :claim-expires-at nil}]
            (.lock lock)
@@ -199,6 +201,7 @@
                        claimed (-> task
                                    (assoc :state :claimed
                                           :worker-id worker-id
+                                          :claim-id (new-uuid)
                                           :claimed-at now
                                           :claim-expires-at (+ now claim-timeout-ms)))]
                    (swap! tasks assoc (:task-id task) claimed)
@@ -206,7 +209,8 @@
                     :workflow-name (:workflow-name claimed)
                     :data          (:data claimed)
                     :attempt       (:attempt claimed)
-                    :worker-id     worker-id})
+                    :worker-id     worker-id
+                    :claim-id       (:claim-id claimed)})
                  ;; Stale entry (completed/dead) or not yet eligible
                  (if (contains? @tasks (:task-id task))
                    ;; Still tracked but not eligible (e.g. future run-at) — put back, stop
@@ -218,24 +222,28 @@
            (finally
              (.unlock lock))))
 
-       (complete! [_ task-id worker-id _result]
+       (complete! [_ task-id worker-id claim-id _result]
          (.lock lock)
          (try
-           (when-let [task (get @tasks task-id)]
-             (when (and (= :claimed (:state task))
-                        (= worker-id (:worker-id task))
-                        (< (now-ms) (:claim-expires-at task)))
-               (swap! tasks dissoc task-id)))
+           (if-let [task (get @tasks task-id)]
+             (if (and (= :claimed (:state task))
+                      (= worker-id (:worker-id task))
+                      (= claim-id (:claim-id task))
+                      (< (now-ms) (:claim-expires-at task)))
+               (do (swap! tasks dissoc task-id) true)
+               false)
+             false)
            (finally
              (.unlock lock))))
 
-       (fail! [_ task-id worker-id error]
+       (fail! [_ task-id worker-id claim-id error]
          (.lock lock)
          (try
-           (when-let [task (get @tasks task-id)]
-             (when (and (= :claimed (:state task))
-                        (= worker-id (:worker-id task))
-                        (< (now-ms) (:claim-expires-at task)))
+           (if-let [task (get @tasks task-id)]
+             (if (and (= :claimed (:state task))
+                      (= worker-id (:worker-id task))
+                      (= claim-id (:claim-id task))
+                      (< (now-ms) (:claim-expires-at task)))
                (let [attempts (inc (:attempt task))]
                  (if (< attempts (:max-attempts task))
                    (let [retried (-> task
@@ -253,27 +261,37 @@
                                     :data          (:data task)
                                     :error         error
                                     :failed-at     (now-ms)})
-                     (swap! tasks dissoc task-id))))))
+                     (swap! tasks dissoc task-id)))
+                 true)
+               false)
+             false)
            (finally
              (.unlock lock))))
 
-       (heartbeat! [_ task-id worker-id]
+       (heartbeat! [_ task-id worker-id claim-id]
          (.lock lock)
          (try
-           (when-let [task (get @tasks task-id)]
-             (when (and (= :claimed (:state task))
-                        (= worker-id (:worker-id task))
-                        (< (now-ms) (:claim-expires-at task)))
-               (swap! tasks assoc task-id
-                      (assoc task :claim-expires-at (+ (now-ms) claim-timeout-ms)))))
+           (if-let [task (get @tasks task-id)]
+             (if (and (= :claimed (:state task))
+                      (= worker-id (:worker-id task))
+                      (= claim-id (:claim-id task))
+                      (< (now-ms) (:claim-expires-at task)))
+               (do
+                 (swap! tasks assoc task-id
+                        (assoc task :claim-expires-at (+ (now-ms) claim-timeout-ms)))
+                 true)
+               false)
+             false)
            (finally
              (.unlock lock))))
 
-       (claimed? [_ task-id worker-id]
-         (when-let [task (get @tasks task-id)]
-           (and (= :claimed (:state task))
-                (= worker-id (:worker-id task))
-                (< (now-ms) (:claim-expires-at task)))))
+       (claimed? [_ task-id worker-id claim-id]
+         (boolean
+          (when-let [task (get @tasks task-id)]
+            (and (= :claimed (:state task))
+                 (= worker-id (:worker-id task))
+                 (= claim-id (:claim-id task))
+                 (< (now-ms) (:claim-expires-at task))))))
 
        (queue-depth [_]
          (count @tasks))

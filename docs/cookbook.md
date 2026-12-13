@@ -530,11 +530,11 @@ Only whole-valued doubles (`949.0`) are coerced to int. Fractional values (`949.
                  {:type :always-reachable :cell :audit}]})
 ```
 
-Violations throw at compile time with the specific path that breaks the constraint.
+Violations throw at compile time with the specific path or cycle that breaks the constraint. Exploration defaults to 10,000 states and fails explicitly on truncation; pass `:constraint-max-states` in compilation options to raise the limit.
 
 | Type | Meaning |
 |------|---------|
-| `:must-follow` | If `:if` cell runs, `:then` must appear later on same path |
+| `:must-follow` | If `:if` runs, `:then` must follow, including rejection of then-free cycles |
 | `:must-precede` | `:cell` must appear before `:before` |
 | `:never-together` | Listed cells never on same path |
 | `:always-reachable` | Cell on every path reaching `:end` |
@@ -587,7 +587,7 @@ Violations throw at compile time with the specific path that breaks the constrai
 ;; => {:start  {:available-before #{:x}, :adds #{:result}, :available-after #{:x :result}}
 ;;     :step2  {:available-before #{:x :result}, :adds #{:total}, ...}}
 
-;; Enumerate all possible paths
+;; Enumerate simple terminal paths; metadata contains cycles and truncation
 (dev/enumerate-paths workflow-def)
 ;; => [[:start :process :end] [:start :error-handler :end] ...]
 

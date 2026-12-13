@@ -4,6 +4,7 @@
             [clojure.string :as str]
             [malli.core :as m]
             [mycelium.cell :as cell]
+            [mycelium.graph :as graph]
             [mycelium.resilience :as resilience]
             [mycelium.schema :as schema]
             [mycelium.validation :as v]
@@ -30,7 +31,7 @@
     (throw (ex-info (str "Cell " cell-name " has invalid ref type: " (type cell-ref))
                     {:cell-name cell-name :cell-ref cell-ref}))))
 
-(defn- cells->ids
+(defn ^:no-doc cells->ids
   "Extracts a {cell-name → cell-id} map from cells, normalizing map refs."
   [cells]
   (into {} (map (fn [[cell-name cell-ref]]
@@ -82,7 +83,7 @@
   "Compiles edge definitions into Maestro dispatch pairs.
    If edges is a keyword → unconditional dispatch to that target.
    If edges is a map → uses dispatch-vec (vector of [label pred] pairs) to
-   produce ordered [[target pred] ...] matching Maestro's format.
+   produce ordered [[target pred label] ...] matching Maestro's format.
    :default dispatches are always placed last to ensure catch-all semantics."
   [edges dispatch-vec]
   (if (keyword? edges)
@@ -95,7 +96,7 @@
                 (when-not target
                   (throw (ex-info (str "No edge target for dispatch label " label)
                                   {:label label})))
-                [(resolve-state-id target) pred]))
+                [(resolve-state-id target) pred label]))
             ordered))))
 
 ;; ===== Schema key utilities =====
@@ -887,102 +888,137 @@
               state->cell
               grouped-cells))))
 
+(defn ^:no-doc normalize-workflow
+  "Expands workflow shorthand and error groups for validation, compilation, and analysis."
+  [raw-workflow]
+  (let [workflow (expand-pipeline raw-workflow)
+        error-groups (or (:error-groups workflow) {})
+        edges (if (seq error-groups)
+                (expand-error-group-edges (:edges workflow) error-groups)
+                (:edges workflow))
+        dispatches (if (seq error-groups)
+                     (inject-error-group-dispatches (:dispatches workflow) error-groups edges)
+                     (:dispatches workflow))]
+    (assoc workflow :edges edges :dispatches dispatches)))
+
+(defn ^:no-doc effective-dispatches
+  "Computes dispatch predicates in the same order for compilation and analysis."
+  [{:keys [cells edges dispatches joins timeouts]}]
+  (let [cell-ids (cells->ids cells)
+        timeouts-map (or timeouts {})
+        joins-map (or joins {})]
+    (merge (merge-default-dispatches
+            (inject-default-dispatches
+             (inject-timeout-dispatches dispatches timeouts-map edges)
+             edges)
+            edges cell-ids)
+           (compute-join-dispatches joins-map edges))))
+
 ;; ===== Constraint validation =====
 
-(defn- enumerate-workflow-paths
-  "Enumerates all paths from :start to terminal states.
-   Returns seq of paths, each a vector of cell-name keywords.
-   Each path also carries :terminal — the terminal state (:end, :error, :halt)."
-  [edges]
-  (loop [queue [[:start [] #{}]]
-         paths []]
-    (if (empty? queue)
-      paths
-      (let [[cell-name path-so-far visited] (first queue)
-            rest-queue (rest queue)]
-        (cond
-          (contains? #{:end :error :halt} cell-name)
-          (recur rest-queue (conj paths {:cells path-so-far :terminal cell-name}))
+(defn- path-violation
+  [message path]
+  {:message message :path path})
 
-          (contains? visited cell-name)
-          (recur rest-queue paths)
-
-          :else
-          (let [edge-def    (get edges cell-name)
-                new-visited (conj visited cell-name)
-                new-path    (conj path-so-far cell-name)]
-            (if (keyword? edge-def)
-              (recur (conj (vec rest-queue) [edge-def new-path new-visited])
-                     paths)
-              (let [next-items (mapv (fn [[_ target]]
-                                       [target new-path new-visited])
-                                     edge-def)]
-                (recur (into (vec rest-queue) next-items)
-                       paths)))))))))
+(defn- must-follow-cycle-violation
+  [{:keys [if then]} cycles]
+  (some (fn [{cycle-cells :cycle cells :cells :as witness}]
+          (when-not (some #(= then %) cycle-cells)
+            (let [unmet-indexes
+                  (keep-indexed
+                   (fn [index cell-name]
+                     (when (and (= if cell-name)
+                                (not (some #(= then %) (drop (inc index) cells))))
+                       index))
+                   cells)]
+              (when (seq unmet-indexes)
+                {:message (str "Constraint :must-follow violated: " if
+                               " can remain without a following " then
+                               " on cycle " cycle-cells " reached by " cells)
+                 :cycle witness}))))
+        cycles))
 
 (defn- check-constraint
-  "Checks a single constraint against all paths. Returns nil if satisfied,
-   or an error string describing the violation."
-  [constraint paths]
+  "Checks a single constraint against explored paths and cycles."
+  [constraint {:keys [paths cycles]}]
   (let [type (:type constraint)]
     (case type
       :must-follow
       (let [{:keys [if then]} constraint]
-        (some (fn [{:keys [cells]}]
-                (let [cell-set (set cells)]
-                  (when (contains? cell-set if)
-                    (let [if-idx (.indexOf (vec cells) if)
-                          after  (set (drop (inc if-idx) cells))]
-                      (when-not (contains? after then)
-                        (str "Constraint :must-follow violated: " if " appears on path "
-                             cells " but " then " does not follow it"))))))
-              paths))
+        (or (some (fn [{:keys [cells] :as path}]
+                    (when (contains? (set cells) if)
+                      (let [if-idx (.indexOf ^java.util.List (vec cells) if)
+                            after  (set (drop (inc if-idx) cells))]
+                        (when-not (contains? after then)
+                          (path-violation
+                           (str "Constraint :must-follow violated: " if
+                                " appears on path " cells " but " then
+                                " does not follow it")
+                           path)))))
+                  paths)
+            (must-follow-cycle-violation constraint cycles)))
 
       :must-precede
       (let [{:keys [cell before]} constraint]
-        (some (fn [{:keys [cells]}]
-                (let [cell-set (set cells)]
-                  (when (contains? cell-set before)
-                    (let [before-idx (.indexOf (vec cells) before)
-                          preceding  (set (take before-idx cells))]
-                      (when-not (contains? preceding cell)
-                        (str "Constraint :must-precede violated: " cell " must appear before "
-                             before " on path " cells " but does not"))))))
+        (some (fn [{:keys [cells] :as path}]
+                (when (contains? (set cells) before)
+                  (let [before-idx (.indexOf ^java.util.List (vec cells) before)
+                        preceding  (set (take before-idx cells))]
+                    (when-not (contains? preceding cell)
+                      (path-violation
+                       (str "Constraint :must-precede violated: " cell
+                            " must appear before " before " on path " cells
+                            " but does not")
+                       path)))))
               paths))
 
       :never-together
       (let [constraint-cells (set (:cells constraint))]
-        (some (fn [{:keys [cells]}]
+        (some (fn [{:keys [cells] :as path}]
                 (let [cell-set (set cells)
                       overlap  (set/intersection cell-set constraint-cells)]
                   (when (= (count overlap) (count constraint-cells))
-                    (str "Constraint :never-together violated: "
-                         (seq constraint-cells) " all appear on path " cells))))
+                    (path-violation
+                     (str "Constraint :never-together violated: "
+                          (seq constraint-cells) " all appear on path " cells)
+                     path))))
               paths))
 
       :always-reachable
       (let [target-cell (:cell constraint)
             end-paths   (filter #(= :end (:terminal %)) paths)]
         (when (seq end-paths)
-          (some (fn [{:keys [cells]}]
+          (some (fn [{:keys [cells] :as path}]
                   (when-not (contains? (set cells) target-cell)
-                    (str "Constraint :always-reachable violated: " target-cell
-                         " does not appear on path " cells " (which reaches :end)")))
+                    (path-violation
+                     (str "Constraint :always-reachable violated: " target-cell
+                          " does not appear on path " cells " (which reaches :end)")
+                     path)))
                 end-paths)))
 
-      ;; Unknown type
       (throw (ex-info (str "Unknown constraint type: " type)
                       {:constraint constraint})))))
 
 (defn- validate-constraints!
-  "Validates all constraints against enumerated workflow paths.
-   Throws on the first violation found."
-  [constraints edges]
+  "Validates all constraints against bounded graph exploration.
+   Throws on truncation, the first violation, or an unknown constraint."
+  [constraints edges opts]
   (when (seq constraints)
-    (let [paths (enumerate-workflow-paths edges)]
+    (let [max-states (or (:constraint-max-states opts) 10000)
+          exploration (graph/explore edges {:max-states max-states})]
+      (when (:truncated exploration)
+        (throw (ex-info (str "Constraint exploration truncated at " max-states
+                             " states; increase :constraint-max-states or simplify the graph")
+                        {:type :mycelium.constraint/exploration-truncated
+                         :max-states max-states
+                         :truncated true})))
       (doseq [constraint constraints]
-        (when-let [error (check-constraint constraint paths)]
-          (throw (ex-info error {:constraint constraint})))))))
+        (when-let [{:keys [message] :as error}
+                   (check-constraint constraint exploration)]
+          (throw (ex-info message
+                          (-> error
+                              (dissoc :message)
+                              (assoc :constraint constraint)))))))))
 
 (declare validate-transforms!)
 
@@ -995,61 +1031,43 @@
   ([raw-workflow]
    (validate-workflow raw-workflow {}))
   ([raw-workflow opts]
-   (let [{:keys [cells edges dispatches joins input-schema]}
-         (expand-pipeline raw-workflow)]
+   (let [{:keys [cells edges dispatches joins input-schema] :as workflow}
+         (normalize-workflow raw-workflow)
+         error-groups (or (:error-groups raw-workflow) {})]
      (validate-cells-exist! cells)
-     (let [error-groups (or (:error-groups raw-workflow) {})
-           _            (when (seq error-groups)
-                          (validate-error-groups! error-groups cells))
-           edges        (if (seq error-groups)
-                          (expand-error-group-edges edges error-groups)
-                          edges)
-           dispatches   (if (seq error-groups)
-                          (inject-error-group-dispatches
-                           dispatches error-groups edges)
-                          dispatches)]
-       (validate-default-edges! edges)
-       (let [cell-ids        (cells->ids cells)
-             resolved        (resolve-cells cell-ids opts)
-             joins-map       (or joins {})
-             cell-names      (set (keys cell-ids))
-             join-names      (set (keys joins-map))
-             join-members    (set (mapcat :cells (vals joins-map)))
-             edge-cell-names (set/difference cell-names join-members)
-             valid-names     (set/union edge-cell-names join-names)]
-         (when input-schema
-           (v/validate-malli-schema! input-schema "input-schema" opts))
-         (when-let [resilience (:resilience raw-workflow)]
-           (resilience/validate-resilience! resilience cell-ids))
-         (when (seq joins-map)
-           (validate-join-defs! joins-map cell-ids edges)
-           (validate-join-output-conflicts! joins-map resolved))
-         (v/validate-edge-targets! edges valid-names)
-         (v/validate-reachability! edges valid-names)
-         (let [timeouts-map (or (:timeouts raw-workflow) {})
-               with-timeouts (inject-timeout-dispatches
-                              dispatches timeouts-map edges)
-               with-defaults (inject-default-dispatches with-timeouts edges)
-               join-dispatches (compute-join-dispatches joins-map edges)
-               effective-dispatches
-               (merge (merge-default-dispatches
-                       with-defaults edges cell-ids)
-                      join-dispatches)]
-           (v/validate-dispatch-coverage! edges effective-dispatches))
-         (when-let [transforms (:transforms raw-workflow)]
-           (validate-transforms! transforms cells edges opts))
-         (let [resolved-transforms
-               (some-> (:transforms raw-workflow)
-                       (resolve-transforms opts))]
-           (validate-schema-chain!
-            edges resolved joins-map resolved-transforms))
-         (when-let [timeouts (:timeouts raw-workflow)]
-           (validate-timeouts! timeouts cells edges))
-         (when-let [constraints (:constraints raw-workflow)]
-           (validate-constraints! constraints edges))
-         resolved)))))
-
-;; ===== Edge transform validation & compilation =====
+     (when (seq error-groups)
+       (validate-error-groups! error-groups cells))
+     (validate-default-edges! edges)
+     (let [cell-ids        (cells->ids cells)
+           resolved        (resolve-cells cell-ids opts)
+           joins-map       (or joins {})
+           cell-names      (set (keys cell-ids))
+           join-names      (set (keys joins-map))
+           join-members    (set (mapcat :cells (vals joins-map)))
+           edge-cell-names (set/difference cell-names join-members)
+           valid-names     (set/union edge-cell-names join-names)]
+       (when input-schema
+         (v/validate-malli-schema! input-schema "input-schema" opts))
+       (when-let [resilience (:resilience raw-workflow)]
+         (resilience/validate-resilience! resilience cell-ids))
+       (when (seq joins-map)
+         (validate-join-defs! joins-map cell-ids edges)
+         (validate-join-output-conflicts! joins-map resolved))
+       (v/validate-edge-targets! edges valid-names)
+       (v/validate-reachability! edges valid-names)
+       (v/validate-dispatch-coverage! edges (effective-dispatches workflow))
+       (when-let [transforms (:transforms raw-workflow)]
+         (validate-transforms! transforms cells edges opts))
+       (let [resolved-transforms
+             (some-> (:transforms raw-workflow)
+                     (resolve-transforms opts))]
+         (validate-schema-chain!
+          edges resolved joins-map resolved-transforms))
+       (when-let [timeouts (:timeouts raw-workflow)]
+         (validate-timeouts! timeouts cells edges))
+       (when-let [constraints (:constraints raw-workflow)]
+         (validate-constraints! constraints edges opts))
+       resolved))))
 
 (defn- validate-transform-spec!
   "Validates a single transform spec {:fn f, :schema {:input [...] :output [...]}}."
@@ -1259,37 +1277,16 @@
 
 ;; ===== Compilation =====
 
-(defn- build-edge-targets
-  "Builds a reverse map from edge definitions for the post-interceptor.
-   Returns {resolved-state-id → {resolved-target-state-id → transition-label}}.
-   Used to infer which transition was taken from the dispatch target."
-  [edges]
-  (into {}
-    (keep (fn [[cell-name edge-def]]
-            (when (map? edge-def)
-              [(resolve-state-id cell-name)
-               (into {}
-                 (map (fn [[label target]]
-                        [(resolve-state-id target) label]))
-                 edge-def)])))
-    edges))
-
 (defn compile-workflow
   "Compiles a workflow definition into a Maestro FSM.
    Returns the compiled (ready-to-run) FSM."
   ([workflow] (compile-workflow workflow {}))
   ([raw-workflow opts]
    (let [{:keys [cells edges dispatches joins] :as workflow}
-         (expand-pipeline raw-workflow)
+         (normalize-workflow raw-workflow)
          resolved (validate-workflow workflow opts)
          ;; Expand error groups before other processing.
          error-groups (or (:error-groups workflow) {})
-           edges        (if (seq error-groups)
-                          (expand-error-group-edges edges error-groups)
-                          edges)
-           dispatches   (if (seq error-groups)
-                          (inject-error-group-dispatches dispatches error-groups edges)
-                          dispatches)
            ;; Normalize cells to {name → cell-id} for compilation
            cell-ids (cells->ids cells)
            cell-params (cells->params cells)
@@ -1298,11 +1295,7 @@
          join-members (set (mapcat :cells (vals joins-map)))
          ;; Merge timeout, default, and join dispatches
          timeouts-map       (or (:timeouts workflow) {})
-         with-timeouts      (inject-timeout-dispatches dispatches timeouts-map edges)
-         with-defaults      (inject-default-dispatches with-timeouts edges)
-         join-dispatches    (compute-join-dispatches joins-map edges)
-         effective-dispatches (merge (merge-default-dispatches with-defaults edges cell-ids)
-                                     join-dispatches)
+         effective-dispatches (effective-dispatches workflow)
          ;; Build state->cell map for non-join-member cells
          state->cell (into {}
                            (keep (fn [[cell-name _]]
@@ -1365,8 +1358,6 @@
                                        [state-id (update cell :handler wrap-handler-with-propagation)]))
                              state->cell)
                        state->cell)
-         ;; Build state->edge-targets for post-interceptor transition lookup
-         state->edge-targets (build-edge-targets edges)
          ;; Build state->names for human-readable trace entries
          state->names (merge
                        (into {}
@@ -1414,7 +1405,7 @@
                           transform-maps (assoc :input-transforms  (:input transform-maps)
                                                 :output-transforms (:output transform-maps))))
          schema-pre  (schema/make-pre-interceptor state->cell schema-opts)
-         schema-post (schema/make-post-interceptor state->cell state->edge-targets state->names schema-opts)
+         schema-post (schema/make-post-interceptor state->cell state->names schema-opts)
          pre  (if-let [custom-pre (:pre opts)]
                 (fn [fsm-state resources]
                   (-> (schema-pre fsm-state resources)

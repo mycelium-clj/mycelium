@@ -520,11 +520,11 @@ For workflows that halt across process restarts, use the `WorkflowStore` protoco
 (store/resume-with-store compiled resources (:mycelium/session-id halted) s {:approved true})
 ```
 
-Implement `WorkflowStore` for your backend — the protocol has four methods: `save-workflow!`, `load-workflow`, `delete-workflow!`, `list-workflows`.
+Implement `WorkflowStore` for your backend — the protocol has seven methods: `save-workflow!`, `load-workflow`, `delete-workflow!`, `claim-workflow!`, `save-workflow-if-version!`, `delete-workflow-if-version!`, and `list-workflows`. Queue-backed resume uses monotonic session versions, conditional writes, and deletion tombstones to reject stale workers.
 
 ## Constraints
 
-Declare compile-time path invariants that are checked against all enumerated workflow paths:
+Declare compile-time invariants checked against bounded terminal-path and cycle exploration:
 
 ```clojure
 {:cells {:start :check/flag, :fix :repair/apply-tags, :done :ui/render}
@@ -534,12 +534,12 @@ Declare compile-time path invariants that are checked against all enumerated wor
 
 | Type | Meaning |
 |------|---------|
-| `:must-follow` | If `:if` cell appears on a path, `:then` cell must appear later |
+| `:must-follow` | If `:if` runs, `:then` must follow; then-free cycles are violations |
 | `:must-precede` | `:cell` must appear before `:before` on every path containing `:before` |
 | `:never-together` | Listed `:cells` must never all appear on the same path |
 | `:always-reachable` | `:cell` must appear on every path that reaches `:end` |
 
-`:always-reachable` only checks paths to `:end` — paths terminating at `:error` or `:halt` are ignored. It passes vacuously if no paths reach `:end`. Constraints reference workflow cell names (including join names), not join member cells. Violations throw at compile time with the specific path that violates the constraint.
+`:always-reachable` only checks paths to `:end` — paths terminating at `:error` or `:halt` are ignored. It passes vacuously if no paths reach `:end`. Constraints reference workflow cell names (including join names), not join member cells. Violations throw at compile time with structured path or cycle evidence. Exploration defaults to 10,000 states and fails on truncation; `:constraint-max-states` in compilation options adjusts the limit.
 
 ## Compile-Time Validation
 
@@ -550,7 +550,7 @@ Declare compile-time path invariants that are checked against all enumerated wor
 - **Reachability** — every cell and join must be reachable from `:start`
 - **Dispatch coverage** — every edge label must have a corresponding dispatch predicate, and vice versa
 - **Schema chain** — each cell's input keys must be available from upstream outputs (join-aware: validates member inputs and accumulates union of member outputs)
-- **Constraints** — path invariants checked against all enumerated paths
+- **Constraints** — path invariants checked against bounded terminal-path and cycle exploration
 - **Graph timeouts** — timeout cells exist, values are positive integers, cells have `:timeout` edge
 - **Error groups** — grouped cells exist, error handler exists, no cell in multiple groups
 - **Resilience validation** — policy keys are valid, referenced cells exist, timeout-ms is positive
@@ -567,7 +567,7 @@ but only #{:http-request} available
 Pre and post interceptors validate every transition automatically:
 
 - **Pre**: validates input data against the cell's `:input` schema before the handler runs
-- **Post**: validates output data against `:output` schema, using the dispatch target to select per-transition schemas
+- **Post**: validates output data against `:output` schema, using Maestro's exact `:last-transition` label to select per-transition schemas
 
 Schema violations redirect to the error state with diagnostics attached at `:mycelium/schema-error`:
 

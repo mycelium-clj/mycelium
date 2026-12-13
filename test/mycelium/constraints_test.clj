@@ -232,3 +232,91 @@
              :edges {:start :end}
              :constraints [{:type :bogus}]}
             {} {})))))
+
+
+(defn- compile-failure
+  ([workflow]
+   (compile-failure workflow {}))
+  ([workflow opts]
+   (try
+     (myc/pre-compile workflow opts)
+     nil
+     (catch clojure.lang.ExceptionInfo e e))))
+
+(deftest must-follow-rejects-then-free-self-loop-test
+  (make-cell :c/cycle-start)
+  (make-cell :c/cycle-audit)
+  (let [error (compile-failure
+               {:cells {:start :c/cycle-start :audit :c/cycle-audit}
+                :edges {:start {:loop :start :finish :audit}
+                        :audit :end}
+                :dispatches {:start [[:loop (constantly false)]
+                                     [:finish (constantly true)]]}
+                :constraints [{:type :must-follow :if :start :then :audit}]})]
+    (is (some? error))
+    (is (= :must-follow (get-in (ex-data error) [:constraint :type])))
+    (is (= [:start :start] (get-in (ex-data error) [:cycle :cycle])))))
+
+(deftest must-follow-rejects-cycle-entered-after-trigger-test
+  (make-cell :c/prefix-start)
+  (make-cell :c/prefix-work)
+  (make-cell :c/prefix-audit)
+  (let [error (compile-failure
+               {:cells {:start :c/prefix-start
+                        :work :c/prefix-work
+                        :audit :c/prefix-audit}
+                :edges {:start :work
+                        :work {:loop :work :finish :audit}
+                        :audit :end}
+                :dispatches {:work [[:loop (constantly false)]
+                                    [:finish (constantly true)]]}
+                :constraints [{:type :must-follow :if :start :then :audit}]})]
+    (is (some? error))
+    (is (= [:work :work] (get-in (ex-data error) [:cycle :cycle])))
+    (is (= [:start :work :work] (get-in (ex-data error) [:cycle :cells])))))
+
+(deftest must-follow-allows-cycle-containing-required-cell-test
+  (make-cell :c/hot-start)
+  (make-cell :c/hot-audit)
+  (let [compiled (myc/pre-compile
+                  {:cells {:start :c/hot-start :audit :c/hot-audit}
+                   :edges {:start :audit
+                           :audit {:loop :start :finish :end}}
+                   :dispatches {:audit [[:loop (constantly false)]
+                                        [:finish (constantly true)]]}
+                   :constraints [{:type :must-follow :if :start :then :audit}]})]
+    (is (some? compiled))))
+
+(deftest constraint-violation-includes-terminal-path-evidence-test
+  (make-cell :c/evidence-start)
+  (make-cell :c/evidence-other)
+  (make-cell :c/evidence-required)
+  (let [error (compile-failure
+               {:cells {:start :c/evidence-start
+                        :other :c/evidence-other
+                        :required :c/evidence-required}
+                :edges {:start {:other :other :required :required}
+                        :other :end
+                        :required :end}
+                :dispatches {:start [[:other (constantly true)]
+                                     [:required (constantly false)]]}
+                :constraints [{:type :must-follow :if :start :then :required}]})]
+    (is (some? error))
+    (is (= [:start :other] (get-in (ex-data error) [:path :cells])))
+    (is (= :end (get-in (ex-data error) [:path :terminal])))))
+
+(deftest truncated-constraint-exploration-fails-closed-test
+  (make-cell :c/truncated-start)
+  (make-cell :c/truncated-audit)
+  (let [error (compile-failure
+               {:cells {:start :c/truncated-start :audit :c/truncated-audit}
+                :edges {:start {:loop :start :finish :audit}
+                        :audit :end}
+                :dispatches {:start [[:loop (constantly false)]
+                                     [:finish (constantly true)]]}
+                :constraints [{:type :must-follow :if :start :then :audit}]}
+               {:constraint-max-states 1})]
+    (is (some? error))
+    (is (= :mycelium.constraint/exploration-truncated
+           (:type (ex-data error))))
+    (is (= 1 (:max-states (ex-data error))))))

@@ -408,8 +408,9 @@ Write handlers first, let Mycelium figure out the schemas:
 ### Use Dev Tools
 
 ```clojure
-;; Enumerate all possible paths
+;; Enumerate simple terminal paths; cycle witnesses and truncation are in metadata
 (dev/enumerate-paths workflow-def)
+(dev/enumerate-paths workflow-def {:max-states 20000})
 
 ;; See accumulated schema at each cell
 (dev/infer-workflow-schema workflow-def)
@@ -489,6 +490,12 @@ Declare structural invariants once the graph is stable:
               {:type :never-together :cells [:auto-approve :auto-reject]}
               {:type :always-reachable :cell :audit-log}]
 ```
+
+`:must-follow` also rejects cycles where `:if` can run without eventually reaching
+`:then`; a cycle containing both cells satisfies the check. The other constraint
+types retain finite-path safety semantics. Constraint exploration defaults to
+10,000 states and fails on truncation rather than validating a partial graph;
+pass `:constraint-max-states` in compilation options to adjust the limit.
 
 ---
 

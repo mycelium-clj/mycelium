@@ -62,6 +62,9 @@ traces surface via `:mycelium/child-trace`.
 ```
 
 Four types: `:must-follow`, `:must-precede`, `:never-together`,
-`:always-reachable`. Checked against every enumerated path at validation
-time — violations name the offending path. Prefer a constraint over a
-downstream runtime check whenever the invariant is knowable from the graph.
+`:always-reachable`. Validation checks terminal paths and cycle witnesses;
+`:must-follow` rejects then-free cycles, while the others retain finite-path
+safety semantics. Violations include path or cycle evidence. Exploration is
+bounded by `:constraint-max-states` (default 10000) and truncation fails closed.
+Prefer a constraint over a downstream runtime check whenever the invariant is
+knowable from the graph.

@@ -538,7 +538,7 @@ Catch structural problems before any code runs:
 ;; => {:start   {:available-before #{:x}, :adds #{:result}, :available-after #{:x :result}}
 ;;     :process {:available-before #{:x :result}, :adds #{:total}, ...}}
 
-;; All possible paths through the graph
+;; Simple terminal paths; metadata contains cycle witnesses and truncation
 (dev/enumerate-paths workflow-def)
 ;; => [[:start :process :end] [:start :error-handler :end]]
 ```
@@ -553,4 +553,4 @@ Enforce structural invariants across all execution paths:
                {:type :always-reachable :cell :audit}]}
 ```
 
-Violations throw at compile time with the specific path that breaks the constraint.
+Violations throw at compile time with the specific path or cycle that breaks the constraint.

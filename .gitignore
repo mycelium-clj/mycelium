@@ -1,4 +1,5 @@
 .cpcache/
+.worktrees/
 .nrepl-port
 target/
 .clj-kondo/
