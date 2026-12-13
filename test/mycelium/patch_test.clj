@@ -546,3 +546,35 @@
     ;; every continuation line of the appended map starts at the map's column
     (doseq [l (->> lines (drop-while #(not= % audit-line)) rest (take-while #(not (str/starts-with? % " :edges"))))]
       (is (str/starts-with? l (apply str (repeat (inc col) " "))) l))))
+
+
+(deftest render-syncs-equal-length-vector-elements-test
+  (let [text "{:id :t/vector\n :constraints [{:type :must-follow\n                ;; audit every branch\n                :if :start :then :old}]\n :regions {:core [:start]}}\n"
+        old (clojure.edn/read-string text)
+        new (assoc-in old [:constraints 0 :then] :new)
+        out (patch/render text old new)]
+    (is (= new (clojure.edn/read-string out)))
+    (is (str/includes? out ";; audit every branch"))
+    (is (str/includes? out ":if :start :then :new"))
+    (is (str/includes? out "\n :regions {:core [:start]}"))))
+
+(deftest render-syncs-nested-maps-inside-vectors-test
+  (let [text "{:rules [{:name :a :config {:enabled true :level 1}} {:name :b}]}\n"
+        old (clojure.edn/read-string text)
+        new (assoc-in old [:rules 0 :config :level] 2)
+        out (patch/render text old new)]
+    (is (= new (clojure.edn/read-string out)))
+    (is (= text (str/replace out ":level 2" ":level 1")))))
+
+(deftest render-vector-length-change-round-trips-test
+  (let [old {:values [1 2]}
+        new {:values [1 3 4]}
+        out (patch/render "{:values [1 2]}\n" old new)]
+    (is (= new (clojure.edn/read-string out)))))
+
+(deftest render-vector-with-discard-round-trips-test
+  (let [text "{:values [#_:discard :old]}\n"
+        old (clojure.edn/read-string text)
+        new {:values [:new]}
+        out (patch/render text old new)]
+    (is (= new (clojure.edn/read-string out)))))

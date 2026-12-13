@@ -744,6 +744,20 @@
               node
               (filter (set new-ks) old-ks)))
 
+    (and (vector? old) (vector? new) (= (count old) (count new))
+         (= :vector (n/tag node))
+         (= (count old) (count (remove n/printable-only? (n/children node)))))
+    (let [cs  (vec (n/children node))
+          idx (vec (keep-indexed (fn [i c] (when-not (n/printable-only? c) i)) cs))]
+      (n/replace-children
+       node
+       (reduce (fn [cs [i ov nv]]
+                 (if (= ov nv)
+                   cs
+                   (assoc cs (idx i) (sync-node (cs (idx i)) ov nv))))
+               cs
+               (map vector (range) old new))))
+
     ;; a replaced leaf keeps the column of the node it replaces (parsed
     ;; nodes carry their position as metadata)
     :else (value-node new (:col (meta node)))))
