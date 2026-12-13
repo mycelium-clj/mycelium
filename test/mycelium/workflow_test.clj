@@ -789,3 +789,17 @@
                  :pipeline [:start]})]
     (is (= #{:x} (get-in report [:requires :start])))
     (is (= [] (:errors report)))))
+
+
+(deftest schema-chain-report-rejects-malformed-workflow-test
+  (register-cells!)
+  (testing "a missing start cell is still a structural error"
+    (is (thrown-with-msg? Exception #"No start cell"
+          (wf/schema-chain-report
+           {:cells {:entry :test/cell-a}
+            :edges {:entry :end}}))))
+  (testing "invalid edge targets still fail"
+    (is (thrown-with-msg? Exception #"Invalid edge target"
+          (wf/schema-chain-report
+           {:cells {:start :test/cell-a}
+            :edges {:start :missing}})))))

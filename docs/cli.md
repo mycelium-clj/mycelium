@@ -148,7 +148,7 @@ Ops and their arguments (`myc patch --op help` prints the same list):
 
 Values are parsed per argument: cell names and ids are keywords (leading colon optional), `--doc` is text, `--on-error nil` clears, and everything else is EDN (`--input '[:map [:id :int]]'`, `--edges '{:ok :next :fail :err}'`). Ops that touch a cell defined inside a fragment are refused with a pointer to the fragment file.
 
-With only `--id`, `add-cell` writes a bare registered-cell reference for workflow-dialect manifests; `--params` produces `{:id ... :params ...}`, while inline fields such as `--doc` or `--input` produce a self-describing definition. Programmatic callers can replace the default manifest validation by passing `:validator (fn [raw-manifest])` to `patch/apply-ops`; it runs once on the input and once on the patched result.
+With only `--id`, `add-cell` writes a bare registered-cell reference for workflow-dialect manifests; `--params` produces `{:id ... :params ...}`, while inline fields such as `--doc` or `--input` produce a self-describing definition. The CLI requires `--doc` for these inline manifests. Bare and ID-map workflow references are available through programmatic `patch/apply-ops`, where callers can replace the default manifest validation by passing `:validator (fn [raw-manifest])`; it runs once on the input and once on the patched result.
 
 The write preserves your file: comments and layout survive, and only the entries that actually changed are reprinted. A rename of `:delete` to `:remove` in a 30-line manifest is a 3-line diff; an added cell is appended at the map's indentation. Writes are atomic (temp file + rename).
 

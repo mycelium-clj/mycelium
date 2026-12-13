@@ -1,7 +1,7 @@
 {:paths ["src" "resources"]
  :deps  {org.clojure/clojure {:mvn/version "1.12.0"}
          io.github.yogthos/maestro {:git/url "https://github.com/mycelium-clj/maestro"
-                                    :git/sha "308071bb0d20bcaca9cac1d38d4736d428580f71"}
+                                    :git/sha "ea891420ad7356576efc6bf51d1891e7b01750a0"}
          metosin/malli       {:mvn/version "0.17.0"}
          org.clojure/data.json {:mvn/version "2.5.1"}
          rewrite-clj/rewrite-clj {:mvn/version "1.2.57"}

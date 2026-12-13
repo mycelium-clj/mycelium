@@ -110,3 +110,16 @@
     (is (= {:params [nil {:depth 1}]}
            (get-in (patch/diff-manifests workflow promoted) [:cells :changed :process])))
     (is (true? (:same? (patch/diff-manifests workflow workflow))))))
+
+
+(deftest inline-cell-addition-preserves-params-test
+  (let [result (patch/apply-ops workflow
+                                {:ops [{:op "add-cell" :name :audit :id :t/audit
+                                        :doc "audit" :params {:depth 3} :edges :end}]
+                                 :validator identity})]
+    (is (= {:id :t/audit
+            :doc "audit"
+            :schema {:input [:map] :output [:map]}
+            :on-error nil
+            :params {:depth 3}}
+           (get-in result [:cells :audit])))))

@@ -1,7 +1,8 @@
 (ns mycelium.registry-trial-test
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [mycelium.cell :as cell]
-            [mycelium.compose :as compose]))
+            [mycelium.compose :as compose]
+            [mycelium.manifest :as manifest]))
 
 (use-fixtures :each (fn [f] (cell/clear-registry!) (f)))
 
@@ -107,3 +108,33 @@
       (compose/register-workflow-cell! :registry/composed child {:input [:map] :output [:map]})
       (is (some? (cell/get-cell :registry/composed))))
     (is (nil? (cell/get-cell :registry/composed)))))
+
+
+(defn- registry-manifest
+  [id]
+  {:id :registry/test-manifest
+   :cells {:start {:id id
+                   :doc "test cell"
+                   :schema {:input [:map] :output [:map]}
+                   :on-error nil}}
+   :edges {:start :end}})
+
+(deftest trial-covers-manifest-created-cells-test
+  (cell/trial
+   (fn []
+     (manifest/manifest->workflow (registry-manifest :registry/from-manifest))
+     (is (some? (cell/get-cell :registry/from-manifest)))))
+  (is (nil? (cell/get-cell :registry/from-manifest)))
+  (is (thrown-with-msg? Exception #"manifest trial failed"
+        (cell/trial
+         (fn []
+           (manifest/manifest->workflow (registry-manifest :registry/failed-manifest))
+           (throw (ex-info "manifest trial failed" {}))))))
+  (is (nil? (cell/get-cell :registry/failed-manifest))))
+
+(deftest overlay-covers-manifest-created-cells-test
+  (let [overlay (atom {})]
+    (binding [cell/*overlay* overlay]
+      (manifest/manifest->workflow (registry-manifest :registry/manifest-overlay))
+      (is (some? (cell/get-cell :registry/manifest-overlay))))
+    (is (nil? (cell/get-cell :registry/manifest-overlay)))))

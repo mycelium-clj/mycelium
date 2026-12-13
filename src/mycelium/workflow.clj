@@ -1089,11 +1089,12 @@
        (v/validate-dispatch-coverage! edges (effective-dispatches workflow))
        (when-let [transforms (:transforms raw-workflow)]
          (validate-transforms! transforms cells edges opts))
-       (let [resolved-transforms
-             (some-> (:transforms raw-workflow)
-                     (resolve-transforms opts))]
-         (validate-schema-chain!
-          edges resolved joins-map resolved-transforms))
+       (when-not (:skip-schema-chain? opts)
+         (let [resolved-transforms
+               (some-> (:transforms raw-workflow)
+                       (resolve-transforms opts))]
+           (validate-schema-chain!
+            edges resolved joins-map resolved-transforms)))
        (when-let [timeouts (:timeouts raw-workflow)]
          (validate-timeouts! timeouts cells edges))
        (when-let [constraints (:constraints raw-workflow)]
@@ -1278,11 +1279,17 @@
            result'))
         ;; Async: (fn [resources data callback error-callback])
         ([resources data callback error-callback]
-         (let [data' (if pres (apply-interceptor-fns data pres) data)]
-           (handler resources data'
-                    (fn [result]
-                      (callback (if posts (apply-interceptor-fns result posts) result)))
-                    error-callback)))))))
+         (try
+           (let [data' (if pres (apply-interceptor-fns data pres) data)]
+             (handler resources data'
+                      (fn [result]
+                        (try
+                          (callback (if posts (apply-interceptor-fns result posts) result))
+                          (catch Throwable e
+                            (error-callback e))))
+                      error-callback))
+           (catch Throwable e
+             (error-callback e))))))))
 
 (defn- apply-workflow-interceptors
   "For each cell, finds matching interceptors and wraps the handler.
@@ -1480,8 +1487,9 @@
   ([workflow-def]
    (schema-chain-report workflow-def {}))
   ([workflow-def opts]
-   (let [{:keys [cells edges joins]} (normalize-workflow workflow-def)
-         resolved (resolve-cells (cells->ids cells) opts)
+   (let [resolved (validate-workflow workflow-def
+                                     (assoc opts :skip-schema-chain? true))
+         {:keys [cells edges joins]} (normalize-workflow workflow-def)
          transforms (some-> (:transforms workflow-def) (resolve-transforms opts))]
      (schema-chain edges resolved (or joins {}) transforms))))
 

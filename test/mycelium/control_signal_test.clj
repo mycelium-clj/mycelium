@@ -99,10 +99,11 @@
                     :resilience {:start {:circuit-breaker
                                          {:minimum-calls 1
                                           :failure-rate 1
-                                          :wait-in-open-ms 60000}}}}]
+                                          :wait-in-open-ms 60000}}}}
+          compiled (myc/pre-compile workflow {:rethrow? control?})]
       (doseq [_ [1 2]]
         (is (identical? signal
-                        (thrown #(myc/run-workflow workflow {} {} {:rethrow? control?})))))
+                        (thrown #(myc/run-compiled compiled {} {})))))
       (is (= 2 @attempts)))))
 
 (deftest graph-timeout-does-not-convert-control-signal-test
@@ -122,3 +123,37 @@
                                      {:input [:map] :output [:map]}
                                      {:rethrow? control?})]
     (is (identical? signal (thrown #((:handler spec) {} {}))))))
+
+
+(deftest async-interceptors-forward-control-signals-test
+  (doseq [failure-point [:pre :post]
+          callback-mode [:immediate :delayed]]
+    (register-handler! :control/intercepted
+                       (fn [_ data callback _]
+                         (case callback-mode
+                           :immediate (callback data)
+                           :delayed (future (callback data))))
+                       true)
+    (let [interceptor (fn [_] (throw signal))
+          workflow {:cells {:start :control/intercepted}
+                    :pipeline [:start]
+                    :interceptors [(if (= :pre failure-point)
+                                     {:scope :all :pre interceptor}
+                                     {:scope :all :post interceptor})]}
+          result (thrown #(myc/run-workflow workflow {} {} {:rethrow? control?}))]
+      (is (has-control-cause? result)
+          (str failure-point " / " callback-mode)))))
+
+(deftest async-interceptors-preserve-ordinary-error-routing-test
+  (register-handler! :control/ordinary-intercepted
+                     (fn [_ data callback _]
+                       (future (callback data)))
+                     true)
+  (let [ordinary (ex-info "ordinary" {})
+        workflow {:cells {:start :control/ordinary-intercepted}
+                  :pipeline [:start]
+                  :interceptors [{:scope :all :post (fn [_] (throw ordinary))}]}
+        result (thrown #(myc/run-workflow workflow {} {} {:rethrow? control?}))]
+    (is (some #(= "execution error" %)
+              (map ex-message (take-while some? (iterate ex-cause result)))))
+    (is (not (has-control-cause? result)))))

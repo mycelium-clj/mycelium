@@ -81,7 +81,7 @@
     :args [{:name :name       :type :cell        :required? true :doc "new cell name"}
            {:name :id         :type :keyword     :required? true :doc "handler id, e.g. app/validate"}
            {:name :params     :type :edn         :doc "handler params: the cell becomes {:id .. :params ..}"}
-           {:name :doc        :type :string      :doc "what the cell does (makes the definition inline)"}
+           {:name :doc        :type :string      :required? true :doc "what the cell does (required for CLI manifests; makes the definition inline)"}
            {:name :input      :type :edn         :doc "input schema (default [:map])"}
            {:name :output     :type :edn         :doc "output schema (default [:map])"}
            {:name :on-error   :type :cell-or-nil :doc "error target cell (default nil)"}
@@ -390,7 +390,8 @@
               inline? (cond-> {:id id :doc doc
                                :schema {:input (or input [:map]) :output (or output [:map])}
                                :on-error on-error}
-                        requires (assoc :requires requires))
+                        requires (assoc :requires requires)
+                        params (assoc :params params))
               params  {:id id :params params}
               :else   id)
         m   (assoc-in m [:cells name] def)]
