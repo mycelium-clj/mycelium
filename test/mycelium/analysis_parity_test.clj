@@ -85,3 +85,14 @@
                                         [:done (constantly false)]]}})]
     (is (= #{:dead} (:no-path-to-end analysis)))
     (is (= #{:start :dead} (:reachable analysis)))))
+
+
+(deftest parameterized-cell-reference-analysis-matches-compiler-test
+  (register-cell! :analysis/parameterized)
+  (let [workflow {:cells {:start {:id :analysis/parameterized
+                                  :params {:mode :test}}}
+                  :edges {:start :end}}
+        analysis (dev/analyze-workflow workflow)]
+    (is (some? (myc/pre-compile workflow)))
+    (is (= #{:start} (:reachable analysis)))
+    (is (empty? (:unreachable analysis)))))

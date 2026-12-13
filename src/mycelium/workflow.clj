@@ -31,7 +31,7 @@
     (throw (ex-info (str "Cell " cell-name " has invalid ref type: " (type cell-ref))
                     {:cell-name cell-name :cell-ref cell-ref}))))
 
-(defn- cells->ids
+(defn ^:no-doc cells->ids
   "Extracts a {cell-name → cell-id} map from cells, normalizing map refs."
   [cells]
   (into {} (map (fn [[cell-name cell-ref]]

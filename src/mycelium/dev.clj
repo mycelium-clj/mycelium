@@ -201,6 +201,7 @@
   (let [{:keys [cells edges dispatches joins] :as workflow}
         (wf/normalize-workflow raw-workflow)
         joins-map (or joins {})
+        cell-ids (wf/cells->ids cells)
         join-members (set (mapcat :cells (vals joins-map)))
         state->names (merge
                       (into {}
@@ -225,7 +226,7 @@
                                             {:handler    (:handler c)
                                              :dispatches (wf/compile-edges edge-def dispatch-vec)}
                                             (when (:async? c) {:async? true}))]))))
-                              cells)
+                              cell-ids)
         fsm-join-states (into {}
                               (map (fn [[join-name _join-def]]
                                      (let [state-id     (wf/resolve-state-id join-name)
