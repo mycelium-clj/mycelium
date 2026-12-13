@@ -11,22 +11,67 @@
 
 (defonce ^:private cell-overrides (atom {}))
 
+;; --- recording a change, so it can be undone alone -----------------------------
+;; The registry is one table for the whole process. An operation records
+;; the ids it changes and their prior state so undo does not revert unrelated
+;; registrations made while it ran.
+
+(def ^:dynamic *recorders*
+  "The recorders active on this thread, innermost first: atoms of
+  {id {:spec s :override o :override? b}}. Nested on purpose — a reload inside
+  a mutation is the mutation's change too."
+  ())
+
+(defn- touched!
+  "Note `id`'s current state in every active recorder that has not seen it."
+  [id]
+  (doseq [r *recorders*]
+    (when-not (contains? @r id)
+      (swap! r (fn [m]
+                 (if (contains? m id)
+                   m
+                   (assoc m id {:spec (cell-spec id)
+                                :override (get @cell-overrides id)
+                                :override? (contains? @cell-overrides id)})))))))
+
 (defn clear-registry!
   "Removes all cells from the registry."
   []
   (doseq [k (keys (dissoc (methods cell-spec) :default))]
+    (touched! k)
     (remove-method cell-spec k))
   (reset! cell-overrides {}))
 
 
-(defn get-cell
-  "Returns the cell spec for the given id, or nil if not found."
+(def ^:dynamic *overlay*
+  "nil, or an atom of {id spec} that get-cell answers from before the
+  registry and that registrations go INTO instead of the registry, in this
+dynamic scope. How a dry run swaps cells for stubs, and compiles what is
+  built from them, without registering any of it where every other run
+  would pick it up."
+  nil)
+
+(defn- registered
+  "The registry's own spec for `id`, its overrides merged in."
   [id]
   (let [spec (cell-spec id)]
     (when spec
       (if-let [overrides (get @cell-overrides id)]
         (merge spec overrides)
         spec))))
+
+(defn get-cell
+  "Returns the cell spec for the given id, or nil if not found."
+  [id]
+  (if-let [o *overlay*]
+    (let [v (get @o id ::none)]
+      (if (= ::none v) (registered id) v))
+    (registered id)))
+
+(defn- overlay-merge!
+  "Under an overlay, `overrides` merged into the overlay's copy of `id`."
+  [o id overrides]
+  (swap! o assoc id (merge (get-cell id) overrides)))
 
 (defn get-cell!
   "Returns the cell spec for the given id, or throws if not found."
@@ -44,7 +89,7 @@
   ([cell-id schema-map]
    (set-cell-schema! cell-id schema-map {}))
   ([cell-id schema-map opts]
-   (when-not (cell-spec cell-id)
+   (when-not (get-cell cell-id)
      (throw (ex-info (str "Cell " cell-id " not found in registry")
                      {:id cell-id})))
    (do
@@ -56,7 +101,10 @@
        (v/validate-output-schema! (:output schema-map)
                                   (str cell-id " :output")
                                   opts))
-     (swap! cell-overrides update cell-id merge {:schema schema-map})
+     (if-let [o *overlay*]
+       (overlay-merge! o cell-id {:schema schema-map})
+       (do (touched! cell-id)
+           (swap! cell-overrides update cell-id merge {:schema schema-map})))
      schema-map)))
 
 (defn set-cell-meta!
@@ -70,7 +118,7 @@
   ([cell-id meta-map]
    (set-cell-meta! cell-id meta-map {}))
   ([cell-id {:keys [schema requires] :as meta-map} opts]
-   (when-not (cell-spec cell-id)
+   (when-not (get-cell cell-id)
      (throw (ex-info (str "Cell " cell-id " not found in registry")
                      {:id cell-id})))
    (when schema
@@ -85,13 +133,90 @@
    (let [overrides (cond-> {}
                      schema   (assoc :schema schema)
                      requires (assoc :requires requires))]
-     (swap! cell-overrides update cell-id merge overrides))
+     (if-let [o *overlay*]
+       (overlay-merge! o cell-id overrides)
+       (do (touched! cell-id)
+           (swap! cell-overrides update cell-id merge overrides))))
    meta-map))
 
 (defn list-cells
   "Returns a seq of all registered cell IDs."
   []
   (keys (dissoc (methods cell-spec) :default)))
+
+(defn register-spec!
+  "Register a raw cell spec map under its id, bypassing defcell's validation.
+  Used by registry-restore! to put a snapshot back verbatim."
+  [id spec]
+  (if-let [o *overlay*]
+    (swap! o assoc id spec)
+    (do (touched! id)
+        (.addMethod cell-spec id (constantly spec)))))
+
+(defn remove-cell!
+  "Unregister a single cell by id — the surgical counterpart to
+  clear-registry!, so a loader can drop its own cells without touching cells
+  other code registered in the shared registry."
+  [id]
+  (if-let [o *overlay*]
+    (swap! o assoc id nil)
+    (do (touched! id)
+        (remove-method cell-spec id)
+        (swap! cell-overrides dissoc id))))
+
+(defn registry-snapshot
+  "Capture the whole cell registry — every registered spec plus the override
+  map, so a load can be rolled back to exactly this state."
+  []
+  {:specs (into {} (map (fn [id] [id (cell-spec id)])) (list-cells))
+   :overrides @cell-overrides})
+
+(defn registry-restore!
+  "Restore the registry to a prior snapshot, surgically: re-register every
+  spec the snapshot keeps, then drop what it does not. No id the snapshot
+  keeps is ever unobservable mid-restore. Used when a cell reload fails
+  partway, so a bad cell file never leaves the registry half-loaded."
+  [{:keys [specs overrides]}]
+  (doseq [[id spec] specs]
+    (register-spec! id spec))
+  (doseq [id (remove (set (keys specs)) (list-cells))]
+    (remove-cell! id))
+  (reset! cell-overrides (or overrides {})))
+
+(defn recorder
+  "A fresh recorder for `recording` and `undo!`."
+  []
+  (atom {}))
+
+(defn recording
+  "Call `f` with `r` recording every registry change made in this dynamic scope,
+  including inside nested recordings. Returns what `f` returns."
+  [r f]
+  (binding [*recorders* (cons r *recorders*)]
+    (f)))
+
+(defn undo!
+  "Put back what recorder `r` saw changed, and only that: each id it recorded
+  gets the spec and override it held before the first change. A cell some
+  other thread registered meanwhile is left where it is. The undo is itself a
+  change to any recording still active around it."
+  [r]
+  (doseq [[id {:keys [spec override override?]}] @r]
+    (touched! id)
+    (if spec
+      (.addMethod cell-spec id (constantly spec))
+      (remove-method cell-spec id))
+    (if override?
+      (swap! cell-overrides assoc id override)
+      (swap! cell-overrides dissoc id))))
+
+(defn trial
+  "Call `f`, then undo whatever it changed in the registry, whether it
+  returned or threw. For loading something only to look at it."
+  [f]
+  (let [r (recorder)]
+    (try (recording r f)
+         (finally (undo! r)))))
 
 (defn defcell
   "Registers a cell with less boilerplate than the raw defmethod.
@@ -140,5 +265,5 @@
                       schema (assoc :schema schema)
                       (:requires extra) (assoc :requires (:requires extra))
                       (:async? extra) (assoc :async? (:async? extra)))]
-    (.addMethod cell-spec cell-id (constantly spec))
+    (register-spec! cell-id spec)
     spec))
