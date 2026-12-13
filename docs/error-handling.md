@@ -535,8 +535,13 @@ Catch structural problems before any code runs:
 
 ;; Schema chain — see what keys are available at each cell
 (dev/infer-workflow-schema workflow-def)
-;; => {:start   {:available-before #{:x}, :adds #{:result}, :available-after #{:x :result}}
-;;     :process {:available-before #{:x :result}, :adds #{:total}, ...}}
+
+;; Missing-key findings as data, each with its failing path
+(mycelium.workflow/schema-chain-report workflow-def)
+;; => {:errors [{:cell-name :process :missing-keys #{:total}
+;;               :path [:start :process] ...}]
+;;     :requires {:process #{:x}}
+;;     :established {:process #{:x :result}}}
 
 ;; Simple terminal paths; metadata contains cycle witnesses and truncation
 (dev/enumerate-paths workflow-def)
@@ -554,3 +559,20 @@ Enforce structural invariants across all execution paths:
 ```
 
 Violations throw at compile time with the specific path or cycle that breaks the constraint.
+
+
+## Control-Signal Passthrough
+
+Use `:rethrow?` when an exception represents execution control rather than a
+cell failure. The predicate is consulted for the throwable and its causes:
+
+```clojure
+(myc/run-workflow workflow resources data
+  {:rethrow? #(instance? InterruptedException %)})
+```
+
+An accepted exception propagates to the caller instead of becoming a schema,
+error-group, join, or resilience result. It is not retried, counted by a circuit
+breaker, or classified as a resilience failure. This works for synchronous and
+asynchronous execution and does not itself provide cancellation or scheduling.
+The default predicate accepts nothing, preserving ordinary error routing.

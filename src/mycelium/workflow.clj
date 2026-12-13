@@ -4,6 +4,7 @@
             [clojure.string :as str]
             [malli.core :as m]
             [mycelium.cell :as cell]
+            [mycelium.control :as control]
             [mycelium.graph :as graph]
             [mycelium.resilience :as resilience]
             [mycelium.schema :as schema]
@@ -293,7 +294,7 @@
   "Builds a synthetic handler function for a join node.
    The handler runs member cells (parallel or sequential) with snapshot semantics,
    merges results, and collects errors."
-  [_join-name join-def cells-map]
+  [_join-name join-def cells-map rethrow?]
   (let [member-names (:cells join-def)
         strategy     (:strategy join-def :parallel)
         merge-fn     (:merge-fn join-def)
@@ -314,6 +315,7 @@
                                 :duration-ms dur-ms
                                 :status   :ok})
                              (catch Throwable e
+                               (control/rethrow! rethrow? e)
                                (let [dur-ms (/ (- (System/nanoTime) start-ns) 1e6)]
                                  {:name     name
                                   :cell-id  (:id cell)
@@ -538,120 +540,144 @@
           (get-in [:schema :input])
           (get-map-keys {:include-optional? false})))
 
+(defn- schema-chain
+  "Walks every path from :start, accumulating the keys each cell's output
+   declares, and returns {:errors [...] :requires {cell #{keys}}
+   :established {cell #{keys}}}.
+
+   Each error names the cell, the keys it lacks, and the :path that reaches
+   it lacking them — per-transition output schemas pass only the matching
+   transition's keys along each edge, so one path can fail where another
+   holds, and the path is what an author needs to fix the right edge.
+   :established is what holds at a cell on EVERY path in: the intersection
+   over the paths that reach it. :requires is each cell's required input
+   keys (or its input transform's).
+
+   Join nodes validate each member's inputs, then add the union of member
+   outputs. When transforms are present, their schemas stand in for the
+   cell's."
+  [edges-map cells-map joins-map transforms]
+  (let [;; Required (non-optional) input keys only. A downstream cell that
+        ;; declares `[:k {:optional true} ...]` doesn't force upstream cells
+        ;; to produce :k.
+        get-input-keys get-required-input-keys
+        errors      (atom [])
+        requires    (atom {})
+        established (atom {})
+        note!  (fn [cell-name available-keys]
+                 (swap! established update cell-name
+                        (fn [prior]
+                          (if prior (set/intersection prior available-keys) available-keys))))
+        visit  (fn visit [cell-name available-keys path]
+                 (when-not (or (some #{cell-name} path)
+                               (contains? #{:end :error :halt} cell-name))
+                   (let [here (conj path cell-name)]
+                     (note! cell-name available-keys)
+                     (if-let [join-def (get joins-map cell-name)]
+                       ;; A join node — validate member inputs and accumulate
+                       ;; the union of outputs
+                       (let [member-names (:cells join-def)]
+                         (doseq [member member-names]
+                           (note! member available-keys)
+                           (let [cell       (get cells-map member)
+                                 input-keys (get-input-keys cell)
+                                 missing    (when input-keys
+                                              (set/difference input-keys available-keys))]
+                             (swap! requires assoc member (or input-keys #{}))
+                             (when (seq missing)
+                               (swap! errors conj
+                                      {:cell-name      member
+                                       :cell-id        (:id cell)
+                                       :missing-keys   missing
+                                       :available-keys available-keys
+                                       :path           here}))))
+                         (let [out-keys (build-join-output-keys join-def cells-map)
+                               new-keys (into available-keys out-keys)
+                               edge-def (get edges-map cell-name)]
+                           (if (keyword? edge-def)
+                             (visit edge-def new-keys here)
+                             (doseq [[_transition target] edge-def]
+                               (visit target new-keys here)))))
+                       ;; A regular cell
+                       (let [cell        (get cells-map cell-name)
+                             xf-def      (get transforms cell-name)
+                             input-xf    (:input xf-def)
+                             effective-input-keys (if input-xf
+                                                    (get-transform-input-keys input-xf)
+                                                    (get-input-keys cell))
+                             missing     (when effective-input-keys
+                                           (set/difference effective-input-keys available-keys))]
+                         (swap! requires assoc cell-name (or effective-input-keys #{}))
+                         (when (seq missing)
+                           (swap! errors conj
+                                  {:cell-name      cell-name
+                                   :cell-id        (:id cell)
+                                   :missing-keys   missing
+                                   :available-keys available-keys
+                                   :path           here}))
+                         ;; Traverse edges, using per-transition output keys
+                         (let [edge-def (get edges-map cell-name)]
+                           (if (keyword? edge-def)
+                             (let [out-keys (get-all-output-keys cell)
+                                   xf-out-keys (when-let [xf (:output xf-def)]
+                                                 (get-transform-output-keys xf))
+                                   new-keys (into available-keys
+                                                  (concat (or out-keys #{})
+                                                          (or xf-out-keys #{})))]
+                               (visit edge-def new-keys here))
+                             (doseq [[transition target] edge-def]
+                               (let [out-keys (get-output-keys-for-transition cell transition)
+                                     xf-out-keys (when-let [edge-xf (get xf-def transition)]
+                                                   (get-transform-output-keys (:output edge-xf)))
+                                     new-keys (into available-keys
+                                                    (concat (or out-keys #{})
+                                                            (or xf-out-keys #{})))]
+                                 (visit target new-keys here))))))))))]
+    ;; The :start cell: its declared input is what the driver hands in.
+    (let [start-cell       (get cells-map :start)
+          start-input-keys (when start-cell (get-input-keys start-cell))
+          initial-keys     (or start-input-keys #{})
+          edge-def         (get edges-map :start)
+          xf-def           (get transforms :start)]
+      (note! :start initial-keys)
+      (swap! requires assoc :start initial-keys)
+      (if (keyword? edge-def)
+        (let [out-keys (get-all-output-keys start-cell)
+              xf-out-keys (when-let [xf (:output xf-def)]
+                            (get-transform-output-keys xf))
+              new-keys (into initial-keys
+                             (concat (or out-keys #{})
+                                     (or xf-out-keys #{})))]
+          (visit edge-def new-keys [:start]))
+        (doseq [[transition target] edge-def]
+          (let [out-keys (get-output-keys-for-transition start-cell transition)
+                xf-out-keys (when-let [edge-xf (get xf-def transition)]
+                              (get-transform-output-keys (:output edge-xf)))
+                new-keys (into initial-keys
+                               (concat (or out-keys #{})
+                                       (or xf-out-keys #{})))]
+            (visit target new-keys [:start])))))
+    {:errors @errors :requires @requires :established @established}))
+
 (defn- validate-schema-chain!
-  "Walks all paths from :start, accumulating output keys.
-   For each cell, checks its input keys are available from upstream outputs or workflow input.
-   For per-transition output schemas, only passes the keys from the matching transition's schema
-   along each edge.
-   Join nodes: validates each member's inputs, then adds the union of all member outputs.
-   When transforms are present, uses transform schemas instead of cell schemas for chain checks."
+  "Throws one exception containing every schema-chain error — see `schema-chain`.
+   The message names each cell, its missing keys, and the path that reaches it
+   lacking them."
   ([edges-map cells-map joins-map]
    (validate-schema-chain! edges-map cells-map joins-map nil))
   ([edges-map cells-map joins-map transforms]
-   (let [;; Required (non-optional) input keys only. A downstream
-         ;; cell that declares `[:k {:optional true} ...]` doesn't
-         ;; force upstream cells to produce :k.
-         get-input-keys get-required-input-keys
-         errors (atom [])
-         visit  (fn visit [cell-name available-keys visited]
-                  (when-not (or (contains? visited cell-name)
-                                (contains? #{:end :error :halt} cell-name))
-                    (if-let [join-def (get joins-map cell-name)]
-                      ;; This is a join node — validate member inputs and accumulate union of outputs
-                      (let [member-names (:cells join-def)]
-                        ;; Validate each member's input keys against available
-                        (doseq [member member-names]
-                          (let [cell       (get cells-map member)
-                                input-keys (get-input-keys cell)
-                                missing    (when input-keys
-                                             (set/difference input-keys available-keys))]
-                            (when (seq missing)
-                              (swap! errors conj
-                                     {:cell-name     member
-                                      :cell-id       (:id cell)
-                                      :missing-keys  missing
-                                      :available-keys available-keys}))))
-                        ;; Accumulate union of all member output keys
-                        (let [out-keys (build-join-output-keys join-def cells-map)
-                              new-keys (into available-keys out-keys)
-                              edge-def (get edges-map cell-name)]
-                          (if (keyword? edge-def)
-                            (visit edge-def new-keys (conj visited cell-name))
-                            (doseq [[_transition target] edge-def]
-                              (visit target new-keys (conj visited cell-name))))))
-                      ;; Regular cell
-                      (let [cell        (get cells-map cell-name)
-                            ;; If cell has an input transform, check transform's input keys instead
-                            xf-def      (get transforms cell-name)
-                            input-xf    (when xf-def
-                                          (or (:input xf-def)
-                                              ;; For branching, :input is at top level
-                                              nil))
-                            effective-input-keys (if input-xf
-                                                   (get-transform-input-keys input-xf)
-                                                   (get-input-keys cell))
-                            missing     (when effective-input-keys
-                                          (set/difference effective-input-keys available-keys))]
-                        (when (seq missing)
-                          (swap! errors conj
-                                 {:cell-name     cell-name
-                                  :cell-id       (:id cell)
-                                  :missing-keys  missing
-                                  :available-keys available-keys}))
-                        ;; Traverse edges, using per-transition output keys
-                        (let [edge-def (get edges-map cell-name)]
-                          (if (keyword? edge-def)
-                            ;; Unconditional edge — use union of all output keys
-                            (let [out-keys (get-all-output-keys cell)
-                                  ;; Add output transform keys if present
-                                  xf-out-keys (when-let [xf (:output xf-def)]
-                                                (get-transform-output-keys xf))
-                                  new-keys (into available-keys
-                                                 (concat (or out-keys #{})
-                                                         (or xf-out-keys #{})))]
-                              (visit edge-def new-keys (conj visited cell-name)))
-                            ;; Map edges — per-transition output keys
-                            (doseq [[transition target] edge-def]
-                              (let [out-keys (get-output-keys-for-transition cell transition)
-                                    ;; Add per-edge output transform keys if present
-                                    xf-out-keys (when-let [edge-xf (get xf-def transition)]
-                                                  (get-transform-output-keys (:output edge-xf)))
-                                    new-keys (into available-keys
-                                                   (concat (or out-keys #{})
-                                                           (or xf-out-keys #{})))]
-                                (visit target new-keys (conj visited cell-name))))))))))]
-     ;; Start with :start cell
-     (let [start-cell       (get cells-map :start)
-           start-input-keys (when start-cell (get-input-keys start-cell))
-           initial-keys     (or start-input-keys #{})
-           edge-def         (get edges-map :start)
-           xf-def           (get transforms :start)]
-       (if (keyword? edge-def)
-         (let [out-keys (get-all-output-keys start-cell)
-               xf-out-keys (when-let [xf (:output xf-def)]
-                             (get-transform-output-keys xf))
-               new-keys (into initial-keys
-                              (concat (or out-keys #{})
-                                      (or xf-out-keys #{})))]
-           (visit edge-def new-keys #{:start}))
-         (doseq [[transition target] edge-def]
-           (let [out-keys (get-output-keys-for-transition start-cell transition)
-                 xf-out-keys (when-let [edge-xf (get xf-def transition)]
-                               (get-transform-output-keys (:output edge-xf)))
-                 new-keys (into initial-keys
-                                (concat (or out-keys #{})
-                                        (or xf-out-keys #{})))]
-             (visit target new-keys #{:start})))))
-     (when (seq @errors)
+   (let [{:keys [errors]} (schema-chain edges-map cells-map joins-map transforms)]
+     (when (seq errors)
        (let [msg (str "Schema chain error: "
                       (str/join
                        "; "
-                       (map (fn [{:keys [cell-name cell-id missing-keys available-keys]}]
+                       (map (fn [{:keys [cell-name cell-id missing-keys available-keys path]}]
                               (str cell-id " at " cell-name
                                    " requires keys " missing-keys
-                                   " but only " available-keys " available"))
-                            @errors)))]
-         (throw (ex-info msg {:errors @errors})))))))
+                                   " but only " available-keys " available"
+                                   " on path " path))
+                            errors)))]
+         (throw (ex-info msg {:errors errors})))))))
 
 (def ^:private join-default-dispatches
   "Default dispatch predicates for join nodes.
@@ -854,7 +880,7 @@
   "Wraps a cell handler with try/catch. On error, returns data with
    :mycelium/error {:cell cell-name, :message msg}.
    Handles both sync (2-arity) and async (4-arity) handlers."
-  [handler cell-name async?]
+  [handler cell-name async? rethrow?]
   (let [make-error (fn [data e]
                      (assoc data :mycelium/error
                             {:cell    cell-name
@@ -864,18 +890,23 @@
         (try
           (handler resources data
                    callback
-                   (fn [e] (callback (make-error data e))))
+                   (fn [e]
+                     (if (control/signal rethrow? e)
+                       (error-callback e)
+                       (callback (make-error data e)))))
           (catch Throwable e
+            (control/rethrow! rethrow? e)
             (callback (make-error data e)))))
       (fn [resources data]
         (try
           (handler resources data)
           (catch Throwable e
+            (control/rethrow! rethrow? e)
             (make-error data e)))))))
 
 (defn- apply-error-group-wrapping
   "Wraps handlers of cells in error groups with try/catch error catching."
-  [state->cell error-groups]
+  [state->cell error-groups rethrow?]
   (if (empty? error-groups)
     state->cell
     (let [grouped-cells (set (mapcat :cells (vals error-groups)))]
@@ -883,7 +914,7 @@
                 (let [state-id (resolve-state-id cell-name)]
                   (if-let [cell (get acc state-id)]
                     (assoc acc state-id
-                           (update cell :handler wrap-handler-with-error-catch cell-name (:async? cell)))
+                           (update cell :handler wrap-handler-with-error-catch cell-name (:async? cell) rethrow?))
                     acc)))
               state->cell
               grouped-cells))))
@@ -1058,11 +1089,12 @@
        (v/validate-dispatch-coverage! edges (effective-dispatches workflow))
        (when-let [transforms (:transforms raw-workflow)]
          (validate-transforms! transforms cells edges opts))
-       (let [resolved-transforms
-             (some-> (:transforms raw-workflow)
-                     (resolve-transforms opts))]
-         (validate-schema-chain!
-          edges resolved joins-map resolved-transforms))
+       (when-not (:skip-schema-chain? opts)
+         (let [resolved-transforms
+               (some-> (:transforms raw-workflow)
+                       (resolve-transforms opts))]
+           (validate-schema-chain!
+            edges resolved joins-map resolved-transforms)))
        (when-let [timeouts (:timeouts raw-workflow)]
          (validate-timeouts! timeouts cells edges))
        (when-let [constraints (:constraints raw-workflow)]
@@ -1247,11 +1279,17 @@
            result'))
         ;; Async: (fn [resources data callback error-callback])
         ([resources data callback error-callback]
-         (let [data' (if pres (apply-interceptor-fns data pres) data)]
-           (handler resources data'
-                    (fn [result]
-                      (callback (if posts (apply-interceptor-fns result posts) result)))
-                    error-callback)))))))
+         (try
+           (let [data' (if pres (apply-interceptor-fns data pres) data)]
+             (handler resources data'
+                      (fn [result]
+                        (try
+                          (callback (if posts (apply-interceptor-fns result posts) result))
+                          (catch Throwable e
+                            (error-callback e))))
+                      error-callback))
+           (catch Throwable e
+             (error-callback e))))))))
 
 (defn- apply-workflow-interceptors
   "For each cell, finds matching interceptors and wraps the handler.
@@ -1282,7 +1320,8 @@
    Returns the compiled (ready-to-run) FSM."
   ([workflow] (compile-workflow workflow {}))
   ([raw-workflow opts]
-   (let [{:keys [cells edges dispatches joins] :as workflow}
+   (let [rethrow? (or (:rethrow? opts) (constantly false))
+         {:keys [cells edges dispatches joins] :as workflow}
          (normalize-workflow raw-workflow)
          resolved (validate-workflow workflow opts)
          ;; Expand error groups before other processing.
@@ -1307,7 +1346,7 @@
          join-cell-specs (into {}
                                (map (fn [[join-name join-def]]
                                       (let [handler (build-join-handler
-                                                     join-name join-def resolved)
+                                                     join-name join-def resolved rethrow?)
                                             in-schema (build-join-input-schema
                                                        join-def resolved)]
                                         [(resolve-state-id join-name)
@@ -1338,7 +1377,8 @@
                                      (assoc acc state-id
                                             (update cell :handler
                                                     resilience/wrap-handler cell-name policies
-                                                    {:async? (:async? cell)}))
+                                                    {:async? (:async? cell)
+                                                     :rethrow? (:rethrow? opts)}))
                                      acc)))
                                state->cell
                                resilience-map)
@@ -1346,7 +1386,7 @@
          ;; Apply graph-level timeouts (wraps handlers with timeout logic)
          state->cell (apply-graph-timeouts state->cell timeouts-map)
          ;; Apply error group wrapping (try/catch → :mycelium/error)
-         state->cell (apply-error-group-wrapping state->cell error-groups)
+         state->cell (apply-error-group-wrapping state->cell error-groups rethrow?)
          ;; Apply workflow-level interceptors (wraps cell handlers)
          wf-interceptors (:interceptors workflow)
          state->cell (apply-workflow-interceptors state->cell cell-ids wf-interceptors)
@@ -1423,11 +1463,42 @@
                             (when-let [on-end (:on-end opts)]
                               {::fsm/end {:handler on-end}}))
                :opts {:pre  pre
-                      :post post}}
+                      :post post
+                      :rethrow? rethrow?}}
          ;; Static analysis: catch structural issues Maestro can detect
          analysis (fsm/analyze spec)]
      (when (seq (:no-path-to-end analysis))
        (let [names (mapv #(get state->names % %) (:no-path-to-end analysis))]
          (throw (ex-info (str "States with no path to end: " names)
                          {:no-path-to-end names :analysis analysis}))))
-     (fsm/compile spec))))
+     (let [undeclared (keep (fn [[cell-name cell-id]]
+                              (when (:undeclared (cell/effects-info cell-id))
+                                {:type :undeclared-effects
+                                 :cell cell-name
+                                 :cell-id cell-id}))
+                            cell-ids)]
+       (cond-> (fsm/compile spec)
+         (seq undeclared) (assoc :mycelium/compile-warnings (vec undeclared)))))))
+
+(defn schema-chain-report
+  "Returns schema-chain findings as data without throwing for missing keys:
+   {:errors [...] :requires {cell #{keys}} :established {cell #{keys}}}.
+   Errors include the path that reaches each cell without its required keys."
+  ([workflow-def]
+   (schema-chain-report workflow-def {}))
+  ([workflow-def opts]
+   (let [resolved (validate-workflow workflow-def
+                                     (assoc opts :skip-schema-chain? true))
+         {:keys [edges joins]} (normalize-workflow workflow-def)
+         transforms (some-> (:transforms workflow-def) (resolve-transforms opts))]
+     (schema-chain edges resolved (or joins {}) transforms))))
+
+(defn workflow-effects
+  "Returns cell-name to {:pure true}, {:effects #{...}}, or {:undeclared true}.
+   Undeclared cells are not pure."
+  [{:keys [cells]}]
+  (into {}
+        (map (fn [[cell-name cell-ref]]
+               [cell-name (cell/effects-info
+                           (:id (normalize-cell-ref cell-name cell-ref)))]))
+        cells))

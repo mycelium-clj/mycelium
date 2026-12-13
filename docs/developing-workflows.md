@@ -415,6 +415,9 @@ Write handlers first, let Mycelium figure out the schemas:
 ;; See accumulated schema at each cell
 (dev/infer-workflow-schema workflow-def)
 
+;; Inspect required/guaranteed keys and path-specific findings without throwing
+(mycelium.workflow/schema-chain-report workflow-def)
+
 ;; Check for unreachable cells or cycles
 (dev/analyze-workflow workflow-def)
 

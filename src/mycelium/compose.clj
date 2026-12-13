@@ -2,6 +2,7 @@
   "Hierarchical composition: wrapping workflows as cells for nesting."
   (:require [malli.core :as m]
             [mycelium.cell :as cell]
+            [mycelium.control :as control]
             [mycelium.schema :as schema]
             [mycelium.workflow :as wf]
             [maestro.core :as fsm]
@@ -103,6 +104,14 @@
   [[:success (fn [data] (nil? (:mycelium/error data)))]
    [:failure (fn [data] (some? (:mycelium/error data)))]])
 
+(defn- aggregate-effects
+  [workflow]
+  (let [infos (vals (wf/workflow-effects workflow))]
+    (cond
+      (some :undeclared infos) {:undeclared true}
+      (every? :pure infos)     {:pure true}
+      :else {:effects (into #{} (mapcat :effects infos))})))
+
 (defn workflow->cell
   "Wraps a workflow definition as a cell spec.
    The resulting cell runs the child workflow to completion and returns
@@ -139,13 +148,15 @@
                      (let [result (fsm/run compiled resources {:data data})]
                        (if (p/promise? result) @result result))
                      (catch Exception e
+                       (control/rethrow! (:rethrow? opts) e)
                        (assoc data :mycelium/error (ex-message e)))))]
-     {:id                 cell-id
+     (merge (aggregate-effects workflow)
+            {:id                 cell-id
       :handler            handler
       :schema             {:input (:input schema-map)
                            :output (infer-workflow-output-schema
                                     workflow schema-map opts)}
-      :default-dispatches workflow-cell-dispatches})))
+      :default-dispatches workflow-cell-dispatches}))))
 
 (defn register-workflow-cell!
   "Creates a workflow-as-cell and registers it in the cell registry.
@@ -159,5 +170,5 @@
    (register-workflow-cell! cell-id workflow schema-map {}))
   ([cell-id workflow schema-map opts]
    (let [spec (workflow->cell cell-id workflow schema-map opts)]
-     (.addMethod cell/cell-spec cell-id (constantly spec))
+     (cell/register-spec! cell-id spec)
      spec)))

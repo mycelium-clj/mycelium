@@ -37,6 +37,8 @@ Register cells via `defmethod` on the `cell/cell-spec` multimethod:
 | `:schema` | yes | Map with `:input` (Malli schema) and `:output` (single schema or `[:per-transition {...}]` map) |
 | `:requires` | no | Vector of resource keys the handler needs (e.g. `[:db]`) |
 | `:async?` | no | Set to `true` for async handlers |
+| `:pure` | no | `true` declares a data-only transform; mutually exclusive with `:effects` |
+| `:effects` | no | Non-empty collection of keywords naming effects, e.g. `[:net :db]` |
 
 ## Handler Signature
 
@@ -135,3 +137,36 @@ The transition keys must match the dispatch labels defined in the workflow's `:d
               :output [:map [:response map?]]}
    :async?   true})
 ```
+
+## Transactional registry changes
+
+Use `cell/trial` when loading or evaluating cells only to inspect them. It
+undoes registrations and metadata overrides on both normal return and throw:
+
+```clojure
+(require '[mycelium.cell :as cell])
+
+(cell/trial
+  (fn []
+    (cell/register-spec! :candidate/step candidate-spec)
+    (myc/pre-compile candidate-workflow)))
+```
+
+For explicit control, `recorder` + `recording` captures the IDs an operation
+changes and `undo!` restores only those IDs. Nested recordings are supported.
+`registry-snapshot` and `registry-restore!` are available for whole-registry
+recovery without a clear-then-repopulate window.
+
+Bind `*overlay*` to an atom of `{cell-id spec}` for a private dry-run registry.
+Reads check the overlay first, and registrations, metadata updates, removals,
+and composed-cell registrations stay inside it:
+
+```clojure
+(binding [cell/*overlay* (atom {})]
+  (cell/register-spec! :candidate/step candidate-spec)
+  (myc/pre-compile candidate-workflow))
+```
+
+Recording and overlays are dynamic-scope mechanisms. They cover synchronous work
+and execution contexts that convey Clojure dynamic bindings; do not rely on them
+to isolate arbitrary callbacks already running on external threads.

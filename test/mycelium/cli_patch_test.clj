@@ -273,3 +273,14 @@
     (doseq [op ["rename-cell" "add-cell" "remove-cell" "set-edge" "delete-edge" "set-cell-field" "set-dispatches"]]
       (is (str/includes? message op) op))
     (is (str/includes? message "[--after"))))
+
+
+(deftest patch-cli-requires-inline-doc-for-workflow-reference-form-test
+  (let [path (write-manifest! manifest)
+        before (slurp path)
+        {:keys [exit message]} (cli/run ["patch" path
+                                         "--op" "add-cell" "--name" "audit"
+                                         "--id" "t/audit" "--edges" ":end"])]
+    (is (= 64 exit))
+    (is (str/includes? message "--doc"))
+    (is (= before (slurp path)))))

@@ -139,7 +139,7 @@ Ops and their arguments (`myc patch --op help` prints the same list):
 | Op | Arguments | Effect |
 |----|-----------|--------|
 | `rename-cell` | `--from --to` | Rename a cell, join, or fragment alias and rewrite every reference |
-| `add-cell` | `--name --id --doc [--input --output --on-error --requires --edges --dispatches --after]` | Add a cell definition; `--after <cell>` splices it into that cell's unconditional edge (or `:pipeline` order) |
+| `add-cell` | `--name --id [--doc --params --input --output --on-error --requires --edges --dispatches --after]` | Add a cell definition or registered-cell reference; `--after <cell>` splices it into that cell's unconditional edge (or `:pipeline` order) |
 | `remove-cell` | `--name [--rewire]` | Remove a cell and its own entries; incoming edges, `:on-error` and fragment exits are retargeted to `--rewire`, or the op refuses and lists them |
 | `set-edge` | `--from --to [--label]` | Set a cell's edge, or one labelled transition of it |
 | `delete-edge` | `--from [--label]` | Delete a cell's edge, or one transition and its dispatch predicate |
@@ -147,6 +147,8 @@ Ops and their arguments (`myc patch --op help` prints the same list):
 | `set-dispatches` | `--name --dispatches` | Replace a cell's dispatch predicates |
 
 Values are parsed per argument: cell names and ids are keywords (leading colon optional), `--doc` is text, `--on-error nil` clears, and everything else is EDN (`--input '[:map [:id :int]]'`, `--edges '{:ok :next :fail :err}'`). Ops that touch a cell defined inside a fragment are refused with a pointer to the fragment file.
+
+With only `--id`, `add-cell` writes a bare registered-cell reference for workflow-dialect manifests; `--params` produces `{:id ... :params ...}`, while inline fields such as `--doc` or `--input` produce a self-describing definition. The CLI requires `--doc` for these inline manifests. Bare and ID-map workflow references are available through programmatic `patch/apply-ops`, where callers can replace the default manifest validation by passing `:validator (fn [raw-manifest])`; it runs once on the input and once on the patched result.
 
 The write preserves your file: comments and layout survive, and only the entries that actually changed are reprinted. A rename of `:delete` to `:remove` in a 30-line manifest is a 3-line diff; an added cell is appended at the map's indentation. Writes are atomic (temp file + rename).
 

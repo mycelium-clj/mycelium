@@ -277,6 +277,8 @@ External dependencies are injected, never acquired by cells:
    :async?      true})
 ```
 
+Cells may declare `:pure true` for data-only transforms or `:effects [:net :db]` for side effects. These declarations are mutually exclusive, and effect names are arbitrary keywords. Undeclared legacy cells remain valid, but are never treated as pure and are listed under `:mycelium/compile-warnings` with type `:undeclared-effects`. Composed workflows are pure only when every child is pure; effectful children contribute the union of their effects, and an undeclared child keeps the wrapper undeclared.
+
 ### Parameterized Cells
 
 The same cell handler can be reused with different configuration by passing a map with `:id` and `:params` instead of a bare keyword:
@@ -905,6 +907,8 @@ See the accumulated data shape at each point in a workflow:
 ```
 
 Also available as `myc/infer-workflow-schema`. Handles branching (union of all incoming paths), joins (union of member outputs), and per-transition output schemas.
+
+For validation findings as data, use `mycelium.workflow/schema-chain-report`. It returns `{:errors [...] :requires {cell #{keys}} :established {cell #{keys}}}` without throwing for missing-key findings. Each error includes the path that reaches the cell without its required keys; `:established` contains the keys available on every path to a cell. Compilation uses the same report and includes those paths in schema-chain errors.
 
 ### Enumerate Workflow Paths
 

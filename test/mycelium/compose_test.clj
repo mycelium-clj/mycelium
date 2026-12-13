@@ -374,3 +374,44 @@
                                         :output [:map [:y :int]]})]
       ;; Output should use the caller's schema for :success
       (is (= [:map [:y :int]] (get-in (second (get-in spec [:schema :output])) [:success]))))))
+
+
+(defn- register-effect-cell
+  [id declaration]
+  (cell/register-spec! id
+    (merge {:id id
+            :handler (fn [_ data] data)
+            :schema {:input [:map] :output [:map]}}
+           declaration)))
+
+(deftest composed-cell-is-pure-only-when-all-children-are-pure-test
+  (register-effect-cell :comp/fx-pure-a {:pure true})
+  (register-effect-cell :comp/fx-pure-b {:pure true})
+  (let [spec (compose/workflow->cell
+              :comp/fx-pure-workflow
+              {:cells {:start :comp/fx-pure-a :next :comp/fx-pure-b}
+               :pipeline [:start :next]}
+              {:input [:map] :output [:map]})]
+    (is (true? (:pure spec)))))
+
+(deftest composed-cell-unions-child-effects-test
+  (register-effect-cell :comp/fx-net {:effects [:net]})
+  (register-effect-cell :comp/fx-proc {:effects [:proc :fs]})
+  (let [spec (compose/workflow->cell
+              :comp/fx-effectful-workflow
+              {:cells {:start :comp/fx-net :next :comp/fx-proc}
+               :pipeline [:start :next]}
+              {:input [:map] :output [:map]})]
+    (is (= #{:net :proc :fs} (:effects spec)))
+    (is (not (:pure spec)))))
+
+(deftest composed-cell-preserves-undeclared-child-test
+  (register-effect-cell :comp/fx-known {:pure true})
+  (register-effect-cell :comp/fx-unknown {})
+  (let [spec (compose/workflow->cell
+              :comp/fx-undeclared-workflow
+              {:cells {:start :comp/fx-known :next :comp/fx-unknown}
+               :pipeline [:start :next]}
+              {:input [:map] :output [:map]})]
+    (is (true? (:undeclared spec)))
+    (is (not (:pure spec)))))

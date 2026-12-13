@@ -227,7 +227,7 @@ Key propagation is on by default — cells can return only new/changed keys and 
   (fn [resources data callback error-callback] ...))
 ```
 
-`defcell` eliminates ID duplication — the cell-id is specified once. The opts map **must** contain a `:doc` string describing the cell's purpose and semantics for LLM consumption. Schema, `:requires`, and `:async?` are also passed in the opts map. The handler function is always the last argument.
+`defcell` eliminates ID duplication — the cell-id is specified once. The opts map **must** contain a `:doc` string describing the cell's purpose and semantics for LLM consumption. Schema, `:requires`, `:async?`, `:pure`, and `:effects` are also passed in the opts map. The handler function is always the last argument. Declare `:pure true` for data-only transforms or a non-empty keyword collection such as `:effects [:net :db]`; the two are mutually exclusive. Undeclared cells remain valid but are not considered pure and produce `:undeclared-effects` compile warnings.
 
 ### defmethod (low-level)
 
@@ -808,6 +808,11 @@ Declare compile-time path invariants checked against terminal paths and cycle wi
 (dev/infer-workflow-schema workflow-def)
 ;; => {:start  {:available-before #{:x}, :adds #{:result}, :available-after #{:x :result}}
 ;;     :step2  {:available-before #{:x :result}, :adds #{:total}, ...}}
+
+;; Schema findings as data, with a path on every missing-key error
+(require '[mycelium.workflow :as wf])
+(wf/schema-chain-report workflow-def)
+;; => {:errors [...] :requires {cell #{keys}} :established {cell #{keys}}}
 ```
 
 ```clojure
