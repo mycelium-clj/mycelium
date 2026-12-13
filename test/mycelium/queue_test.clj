@@ -36,7 +36,7 @@
     (let [mq (q/memory-queue)]
       (let [task-id (q/enqueue! mq :wf {:x 1})]
         (let [task (q/claim! mq "w1")]
-          (q/complete! mq (:task-id task) "w1" {:result "done"})
+          (q/complete! mq (:task-id task) "w1" (:claim-id task) {:result "done"})
           (is (= 0 (q/queue-depth mq)) "Queue empty after completion"))))))
 
 (deftest memory-queue-fail-test
@@ -44,7 +44,7 @@
     (let [mq (q/memory-queue)]
       (let [task-id (q/enqueue! mq :wf {:x 1} {:max-attempts 3})]
         (let [task (q/claim! mq "w1")]
-          (q/fail! mq (:task-id task) "w1" (ex-info "boom" {}))
+          (q/fail! mq (:task-id task) "w1" (:claim-id task) (ex-info "boom" {}))
           ;; Backoff: 1s for attempt 1 — wait then reclaim
           (Thread/sleep 1100)
           (let [retried (q/claim! mq "w2")]
@@ -57,7 +57,7 @@
           before-ms (System/currentTimeMillis)]
       (q/enqueue! mq :wf {:x 1} {:max-attempts 3})
       (let [task (q/claim! mq "w1")]
-        (q/fail! mq (:task-id task) "w1" (ex-info "boom" {}))
+        (q/fail! mq (:task-id task) "w1" (:claim-id task) (ex-info "boom" {}))
         ;; Task not claimable immediately — run-at is in the future
         (is (nil? (q/claim! mq "w2")) "Not claimable during backoff")
         ;; Wait for backoff to expire
@@ -71,12 +71,12 @@
     (let [mq (q/memory-queue)]
       (let [task-id (q/enqueue! mq :wf {:x 1} {:max-attempts 2})]
         (let [task (q/claim! mq "w1")]
-          (q/fail! mq (:task-id task) "w1" (ex-info "boom1" {})))
+          (q/fail! mq (:task-id task) "w1" (:claim-id task) (ex-info "boom1" {})))
         ;; Wait for backoff, reclaim
         (Thread/sleep 1100)
         (let [task (q/claim! mq "w2")]
           (is (= 1 (:attempt task)))
-          (q/fail! mq (:task-id task) "w2" (ex-info "boom2" {})))
+          (q/fail! mq (:task-id task) "w2" (:claim-id task) (ex-info "boom2" {})))
         ;; After max-attempts exhausted, task is dead
         (Thread/sleep 2100) ;; attempt 2 backoff = 2s
         (is (nil? (q/claim! mq "w3")) "Task exhausted retries")
@@ -97,7 +97,7 @@
       (q/enqueue! mq :wf {:x 1})
       (let [task (q/claim! mq "w1")]
         (is (some? task))
-        (q/heartbeat! mq (:task-id task) "w1")
+        (q/heartbeat! mq (:task-id task) "w1" (:claim-id task))
         (is (= 1 (q/queue-depth mq)))))))
 
 (deftest memory-queue-heartbeat-wrong-worker-is-noop-test
@@ -105,7 +105,7 @@
     (let [mq (q/memory-queue {:claim-timeout-ms 10})]
       (q/enqueue! mq :wf {:x 1} {:max-attempts 2})
       (let [task (q/claim! mq "worker-a")]
-        (q/heartbeat! mq (:task-id task) "worker-b")
+        (q/heartbeat! mq (:task-id task) "worker-b" (:claim-id task))
         ;; Lease should not be extended — wait past timeout
         (Thread/sleep 20)
         ;; First claim drains the expired lease and re-queues with backoff
@@ -119,17 +119,17 @@
     (let [mq (q/memory-queue)]
       (q/enqueue! mq :wf {:x 1})
       (let [task (q/claim! mq "w1")]
-        (is (q/claimed? mq (:task-id task) "w1") "Owner sees claim as valid")
-        (is (not (q/claimed? mq (:task-id task) "w2")) "Other worker sees claim as invalid")))))
+        (is (q/claimed? mq (:task-id task) "w1" (:claim-id task)) "Owner sees claim as valid")
+        (is (not (q/claimed? mq (:task-id task) "w2" (:claim-id task))) "Other worker sees claim as invalid")))))
 
 (deftest memory-queue-claimed-expired-test
   (testing "claimed? returns false after lease expiry"
     (let [mq (q/memory-queue {:claim-timeout-ms 5})]
       (q/enqueue! mq :wf {:x 1})
       (let [task (q/claim! mq "w1")]
-        (is (q/claimed? mq (:task-id task) "w1") "Claim valid initially")
+        (is (q/claimed? mq (:task-id task) "w1" (:claim-id task)) "Claim valid initially")
         (Thread/sleep 10)
-        (is (not (q/claimed? mq (:task-id task) "w1")) "Claim expired")))))
+        (is (not (q/claimed? mq (:task-id task) "w1" (:claim-id task))) "Claim expired")))))
 
 (deftest memory-queue-claim-lease-expiry-test
   (testing "claim! lease expires and task is reclaimable after backoff"
@@ -168,9 +168,9 @@
     (let [mq (q/memory-queue)]
       (q/enqueue! mq :wf {:x 1})
       (let [task (q/claim! mq "worker-a")]
-        (q/complete! mq (:task-id task) "worker-b" {:result "stolen"})
+        (q/complete! mq (:task-id task) "worker-b" (:claim-id task) {:result "stolen"})
         (is (= 1 (q/queue-depth mq)) "Task still present (wrong-worker complete! was no-op)")
-        (q/complete! mq (:task-id task) "worker-a" {:result "legit"})
+        (q/complete! mq (:task-id task) "worker-a" (:claim-id task) {:result "legit"})
         (is (= 0 (q/queue-depth mq)) "Owner can still complete")))))
 
 (deftest memory-queue-fail-from-wrong-worker-is-noop-test
@@ -178,9 +178,9 @@
     (let [mq (q/memory-queue)]
       (q/enqueue! mq :wf {:x 1} {:max-attempts 2})
       (let [task (q/claim! mq "worker-a")]
-        (q/fail! mq (:task-id task) "worker-b"  (ex-info "not mine" {}))
+        (q/fail! mq (:task-id task) "worker-b" (:claim-id task)  (ex-info "not mine" {}))
         (is (= 1 (q/queue-depth mq)) "Task still present (wrong-worker fail! was no-op)")
-        (q/fail! mq (:task-id task) "worker-a" (ex-info "legit failure" {}))
+        (q/fail! mq (:task-id task) "worker-a" (:claim-id task) (ex-info "legit failure" {}))
         ;; Wait for backoff, then reclaim
         (Thread/sleep 1100)
         (let [retried (q/claim! mq "worker-a")]
@@ -192,7 +192,7 @@
       (q/enqueue! mq :wf {:x 1} {:max-attempts 2})
       (let [task (q/claim! mq "w1")]
         (Thread/sleep 10)
-        (q/complete! mq (:task-id task) "w1" {:result "too late"})
+        (q/complete! mq (:task-id task) "w1" (:claim-id task) {:result "too late"})
         ;; First claim drains the expired lease and re-queues with backoff
         (is (nil? (q/claim! mq "w2")) "Not reclaimable during backoff")
         (Thread/sleep 1100) ;; attempt 1 backoff = 1s
@@ -220,7 +220,7 @@
       (is (= 2 (q/queue-depth mq)))
       (let [task (q/claim! mq "w1")]
         (is (= 2 (q/queue-depth mq)) "Claimed tasks still counted")
-        (q/complete! mq (:task-id task) "w1" {:ok true}))
+        (q/complete! mq (:task-id task) "w1" (:claim-id task) {:ok true}))
       (is (= 1 (q/queue-depth mq)) "Completed task removed"))))
 
 ;; ===== Dead-letter visibility =====
@@ -230,11 +230,11 @@
     (let [mq (q/memory-queue)]
       (q/enqueue! mq :wf {:x 1} {:max-attempts 2})
       (let [task (q/claim! mq "w1")]
-        (q/fail! mq (:task-id task) "w1" (ex-info "boom1" {})))
+        (q/fail! mq (:task-id task) "w1" (:claim-id task) (ex-info "boom1" {})))
       ;; Wait for backoff, reclaim
       (Thread/sleep 1100)
       (let [retried (q/claim! mq "w2")]
-        (q/fail! mq (:task-id retried) "w2" (ex-info "boom2" {})))
+        (q/fail! mq (:task-id retried) "w2" (:claim-id retried) (ex-info "boom2" {})))
       (let [dls (q/dead-lettered mq)]
         (is (= 1 (count dls)) "One dead-lettered entry")
         (is (= :wf (:workflow-name (first dls))))
@@ -264,7 +264,7 @@
     (let [mq (q/memory-queue)]
       (q/enqueue! mq :wf {:x 1})
       (let [task (q/claim! mq "w1")]
-        (q/complete! mq (:task-id task) "w1" {:ok true}))
+        (q/complete! mq (:task-id task) "w1" (:claim-id task) {:ok true}))
       (is (= [] (q/dead-lettered mq))))))
 
 (deftest memory-queue-dead-lettered-multiple-entries-test
@@ -273,9 +273,9 @@
       (q/enqueue! mq :wf {:x 1} {:max-attempts 1})
       (q/enqueue! mq :wf {:x 2} {:max-attempts 1})
       (let [t1 (q/claim! mq "w1")]
-        (q/fail! mq (:task-id t1) "w1" (ex-info "a" {})))
+        (q/fail! mq (:task-id t1) "w1" (:claim-id t1) (ex-info "a" {})))
       (let [t2 (q/claim! mq "w1")]
-        (q/fail! mq (:task-id t2) "w1" (ex-info "b" {})))
+        (q/fail! mq (:task-id t2) "w1" (:claim-id t2) (ex-info "b" {})))
       (let [dls (q/dead-lettered mq)]
         (is (= 2 (count dls)) "Two dead-lettered entries")
         (is (= #{{:x 1} {:x 2}} (set (map :data dls))))))))
@@ -286,7 +286,7 @@
       (doseq [n (range 1 6)]
         (q/enqueue! mq :wf {:x n} {:max-attempts 1})
         (let [t (q/claim! mq "w1")]
-          (q/fail! mq (:task-id t) "w1" (ex-info (str "err-" n) {}))))
+          (q/fail! mq (:task-id t) "w1" (:claim-id t) (ex-info (str "err-" n) {}))))
       (let [dls (q/dead-lettered mq)]
         (is (= 3 (count dls)) "Capped at 3 entries")
         (is (= [3 4 5] (mapv (comp :x :data) dls))

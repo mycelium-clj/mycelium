@@ -980,6 +980,9 @@ Implement the protocol for your persistence backend (DB, Redis, etc.):
   (save-workflow! [_ session-id data] ...)
   (load-workflow [_ session-id] ...)
   (delete-workflow! [_ session-id] ...)
+  (claim-workflow! [_ session-id] ...)
+  (save-workflow-if-version! [_ session-id expected-version data] ...)
+  (delete-workflow-if-version! [_ session-id expected-version] ...)
   (list-workflows [_] ...))
 ```
 
@@ -987,6 +990,7 @@ Implement the protocol for your persistence backend (DB, Redis, etc.):
 - On resume completion: state deleted from store automatically
 - On re-halt: store updated with new state, same session ID reused
 - Custom session IDs: `(store/run-with-store compiled res data s {:session-id "my-id"})`
+- Queue-backed resume uses monotonic session versions and conditional writes; deletions retain version tombstones, and stale workers settle as `:mycelium/superseded` without retrying
 
 ## Queue API
 
@@ -1006,7 +1010,7 @@ in-memory queue is zero-config; swap to Postgres via
                {:run-at (+ (System/currentTimeMillis) 60000)   ;; schedule
                 :max-attempts 3}))
 (let [task (q/claim! queue "worker-1")]
-  (q/complete! queue (:task-id task) "worker-1" {:ok true}))
+  (q/complete! queue (:task-id task) "worker-1" (:claim-id task) {:ok true}))
 
 ;; Worker loop
 (def worker (myc/start-worker queue workflows resources
@@ -1034,10 +1038,10 @@ in-memory queue is zero-config; swap to Postgres via
 | `q/memory-queue` | Create in-memory queue (opts: `:claim-timeout-ms`, `:max-attempts`, `:max-dead-letters`) |
 | `myc/enqueue-workflow` | Submit workflow for async execution (`:run-at` for scheduling) |
 | `q/claim!` | Atomically claim next task with lease |
-| `q/complete!` | Complete task (fenced by worker-id + lease) |
+| `q/complete!` | Complete task (fenced by worker-id + claim-id + live lease) |
 | `q/fail!` | Fail task, re-queue with backoff (1s, 2s, 4s... capped at 60s) |
-| `q/heartbeat!` | Extend lease for long-running tasks |
-| `q/claimed?` | Check if worker still holds valid claim |
+| `q/heartbeat!` | Extend lease using the exact claim ID |
+| `q/claimed?` | Check both claim IDs and the live lease before side effects |
 | `q/queue-depth` | Count pending + claimed tasks |
 | `q/dead-lettered` | Inspect tasks that exhausted all retries |
 | `myc/start-worker` | Start claim→execute→complete/fail loop (opts: `:poll-ms`, `:heartbeat-ms`, `:on-halt`) |

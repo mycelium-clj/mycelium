@@ -11,26 +11,79 @@
   (load-workflow [store session-id]
     "Load halted workflow state. Returns data map or nil if not found.")
   (delete-workflow! [store session-id]
-    "Remove persisted state after completion or cancellation.")
+    "Remove persisted state after completion or cancellation, retaining a version tombstone.")
+  (claim-workflow! [store session-id]
+    "Atomically advance a live session's version and return {:data ... :version ...}, or nil.")
+  (save-workflow-if-version! [store session-id expected-version halted-data]
+    "Save only when expected-version is current. Advances the version and returns true on success.")
+  (delete-workflow-if-version! [store session-id expected-version]
+    "Delete only when expected-version is current and the session is live. Returns true on success.")
   (list-workflows [store]
-    "List all persisted session IDs."))
+    "List all live persisted session IDs."))
 
 (defn memory-store
   "Creates an in-memory workflow store backed by an atom.
-   Suitable for development and testing."
+   Suitable for development and testing. Session versions remain monotonic
+   across deletion and recreation."
   []
-  (let [state (atom {})]
+  (let [state (atom {})
+        next-version (fn [store-state session-id]
+                       (inc (get-in store-state [session-id :version] 0)))]
     (reify WorkflowStore
       (save-workflow! [_ session-id data]
-        (swap! state assoc session-id data)
+        (swap! state
+               (fn [store-state]
+                 (assoc store-state session-id
+                        {:data data :version (next-version store-state session-id)})))
         session-id)
       (load-workflow [_ session-id]
-        (get @state session-id))
+        (get-in @state [session-id :data]))
       (delete-workflow! [_ session-id]
-        (swap! state dissoc session-id)
+        (swap! state
+               (fn [store-state]
+                 (assoc store-state session-id
+                        {:data nil :version (next-version store-state session-id)})))
         nil)
+      (claim-workflow! [_ session-id]
+        (let [claimed (volatile! nil)]
+          (swap! state
+                 (fn [store-state]
+                   (let [entry (get store-state session-id)]
+                     (if (some? (:data entry))
+                       (let [entry' (update entry :version inc)]
+                         (vreset! claimed entry')
+                         (assoc store-state session-id entry'))
+                       store-state))))
+          @claimed))
+      (save-workflow-if-version! [_ session-id expected-version data]
+        (let [saved (volatile! false)]
+          (swap! state
+                 (fn [store-state]
+                   (let [entry (get store-state session-id)]
+                     (if (= expected-version (:version entry))
+                       (do
+                         (vreset! saved true)
+                         (assoc store-state session-id
+                                {:data data :version (inc expected-version)}))
+                       store-state))))
+          @saved))
+      (delete-workflow-if-version! [_ session-id expected-version]
+        (let [deleted (volatile! false)]
+          (swap! state
+                 (fn [store-state]
+                   (let [entry (get store-state session-id)]
+                     (if (and (= expected-version (:version entry))
+                              (some? (:data entry)))
+                       (do
+                         (vreset! deleted true)
+                         (assoc store-state session-id
+                                {:data nil :version (inc expected-version)}))
+                       store-state))))
+          @deleted))
       (list-workflows [_]
-        (keys @state)))))
+        (into [] (keep (fn [[session-id entry]]
+                         (when (some? (:data entry)) session-id)))
+              @state)))))
 
 (defn new-session-id
   "Generates a unique session ID string.
@@ -129,9 +182,9 @@
    discover the session from the returned task-id.
 
    When a resume task is claimed (task data contains :mycelium/session-id),
-   the worker loads halted state from the store, calls resume-compiled,
-   and cleans up the store on completion. Re-halts update the existing
-   session.
+   the worker atomically claims a store version, calls resume-compiled, and
+   conditionally cleans up on completion. Re-halts conditionally update the
+   existing session; a newer store claim supersedes stale writes.
 
    `queue` — a WorkQueue implementation.
    `workflows` — map of {workflow-name => compiled-workflow}.
@@ -141,9 +194,11 @@
   [queue workflows resources store & {:as opts}]
   (myc/start-worker queue workflows resources
     (assoc opts
-      :resume-load   (fn [sid] (load-workflow store sid))
-      :resume-save   (fn [sid data] (save-workflow! store sid data))
-      :resume-delete (fn [sid] (delete-workflow! store sid))
+      :resume-claim  (fn [sid] (claim-workflow! store sid))
+      :resume-save   (fn [sid version data]
+                       (save-workflow-if-version! store sid version data))
+      :resume-delete (fn [sid version]
+                       (delete-workflow-if-version! store sid version))
       :on-halt
       (fn [result]
         (let [session-id (:mycelium/session-id result)]

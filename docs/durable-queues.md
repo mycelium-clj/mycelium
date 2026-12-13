@@ -129,10 +129,10 @@ The `WorkQueue` protocol (defined in `mycelium.queue`) has 8 operations:
 |-----------|---------|
 | `enqueue!` | Submit a workflow run (supports `:run-at`, `:max-attempts`) |
 | `claim!` | Atomically claim next available task with lease |
-| `complete!` | Mark task completed (fenced by worker-id + lease) |
+| `complete!` | Mark task completed (fenced by worker-id + claim-id + live lease) |
 | `fail!` | Mark task failed, re-queue with backoff if attempts remain |
-| `heartbeat!` | Extend claim lease (fenced by worker-id + lease) |
-| `claimed?` | Check if worker still holds a valid claim |
+| `heartbeat!` | Extend claim lease (fenced by worker-id + claim-id + live lease) |
+| `claimed?` | Check both IDs and the live lease before side effects |
 | `queue-depth` | Count pending + claimed tasks (for monitoring) |
 | `dead-lettered` | Inspect tasks that exhausted all retries |
 
@@ -174,13 +174,43 @@ Implement `mycelium.queue/WorkQueue` for any backend (Redis, SQS, Kafka, etc.):
     (enqueue! [_ workflow-name data] ...)
     (enqueue! [_ workflow-name data opts] ...)
     (claim! [_ worker-id] ...)
-    (complete! [_ task-id worker-id result] ...)
-    (fail! [_ task-id worker-id error] ...)
-    (heartbeat! [_ task-id worker-id] ...)
-    (claimed? [_ task-id worker-id] ...)
+    (complete! [_ task-id worker-id claim-id result] ...)
+    (fail! [_ task-id worker-id claim-id error] ...)
+    (heartbeat! [_ task-id worker-id claim-id] ...)
+    (claimed? [_ task-id worker-id claim-id] ...)
     (queue-depth [_] ...)
     (dead-lettered [_] ...)))
 ```
+
+Every successful `claim!` returns a fresh `:claim-id`. Claim-bound operations
+return true only when the worker ID, claim ID, and live lease all match. This
+fences a replaced claim even when the replacement uses the same worker ID.
+
+### Versioned WorkflowStore resume
+
+Queue-backed resume uses three additional `WorkflowStore` operations:
+
+```clojure
+(claim-workflow! store session-id)
+;; => {:data halted-data :version n} or nil; atomically advances the version
+
+(save-workflow-if-version! store session-id expected-version halted-data)
+;; => true only when expected-version is current
+
+(delete-workflow-if-version! store session-id expected-version)
+;; => true only when expected-version is current and the session is live
+```
+
+Versions must remain monotonic across deletion and recreation of the same
+session ID. Conditional deletion retains a version tombstone, and
+`list-workflows` omits tombstones. A newer store claim invalidates older writes.
+When a worker loses this version check, it settles its still-owned queue task
+with `:mycelium/superseded` instead of retrying or dead-lettering it.
+
+These checks do not create a transaction across independent queue and store
+backends, and do not make cell handlers exactly-once. Handlers must remain
+idempotent. Backends sharing one database can additionally combine queue and
+store mutations in a local transaction.
 
 ### Relationship to WorkflowStore
 
