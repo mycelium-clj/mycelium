@@ -557,3 +557,20 @@ Enforce structural invariants across all execution paths:
 ```
 
 Violations throw at compile time with the specific path or cycle that breaks the constraint.
+
+
+## Control-Signal Passthrough
+
+Use `:rethrow?` when an exception represents execution control rather than a
+cell failure. The predicate is consulted for the throwable and its causes:
+
+```clojure
+(myc/run-workflow workflow resources data
+  {:rethrow? #(instance? InterruptedException %)})
+```
+
+An accepted exception propagates to the caller instead of becoming a schema,
+error-group, join, or resilience result. It is not retried, counted by a circuit
+breaker, or classified as a resilience failure. This works for synchronous and
+asynchronous execution and does not itself provide cancellation or scheduling.
+The default predicate accepts nothing, preserving ordinary error routing.

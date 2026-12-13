@@ -70,7 +70,8 @@
      :propagate-keys? — auto-merge input keys into handler output (default true)
      :on-trace — callback (fn [trace-entry]) called after each cell completes
      :malli/registry — local Malli registry captured during compilation
-     :constraint-max-states — maximum graph states explored per constraint check (default 10000)"
+     :constraint-max-states — maximum graph states explored per constraint check (default 10000)
+     :rethrow? — predicate selecting control exceptions to propagate unchanged (default never)"
   ([workflow-def] (pre-compile workflow-def {}))
   ([workflow-def opts]
    (let [compiled-fsm (compile-workflow workflow-def opts)
@@ -170,7 +171,8 @@
      :propagate-keys? — auto-merge input keys into handler output (default true)
      :on-trace — callback (fn [trace-entry]) called after each cell completes
      :malli/registry — local Malli registry captured during compilation
-     :constraint-max-states — maximum graph states explored per constraint check (default 10000)"
+     :constraint-max-states — maximum graph states explored per constraint check (default 10000)
+     :rethrow? — predicate selecting control exceptions to propagate unchanged (default never)"
   ([workflow-def]
    (run-workflow workflow-def {} {} {}))
   ([workflow-def resources]

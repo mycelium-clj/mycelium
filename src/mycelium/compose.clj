@@ -2,6 +2,7 @@
   "Hierarchical composition: wrapping workflows as cells for nesting."
   (:require [malli.core :as m]
             [mycelium.cell :as cell]
+            [mycelium.control :as control]
             [mycelium.schema :as schema]
             [mycelium.workflow :as wf]
             [maestro.core :as fsm]
@@ -147,6 +148,7 @@
                      (let [result (fsm/run compiled resources {:data data})]
                        (if (p/promise? result) @result result))
                      (catch Exception e
+                       (control/rethrow! (:rethrow? opts) e)
                        (assoc data :mycelium/error (ex-message e)))))]
      (merge (aggregate-effects workflow)
             {:id                 cell-id

@@ -2,7 +2,8 @@
   "Resilience policies for Mycelium cells.
    Wraps cell handlers with resilience4j circuit breakers, retries,
    timeouts, bulkheads, and rate limiters."
-  (:require [clojure.set :as set])
+  (:require [clojure.set :as set]
+            [mycelium.control :as control])
   (:import [io.github.resilience4j.circuitbreaker CircuitBreaker CircuitBreakerConfig]
            [io.github.resilience4j.retry Retry RetryConfig]
            [io.github.resilience4j.timelimiter TimeLimiter TimeLimiterConfig]
@@ -12,7 +13,7 @@
            [io.github.resilience4j.bulkhead BulkheadFullException]
            [io.github.resilience4j.ratelimiter RequestNotPermitted]
            [java.time Duration]
-           [java.util.function Supplier]
+           [java.util.function Supplier Predicate]
            [java.util.concurrent TimeoutException CompletableFuture]))
 
 ;; ===== Config builders =====
@@ -30,10 +31,13 @@
 (defn- build-retry
   "Builds a Retry from config map.
    Config keys: :max-attempts (default 3), :wait-ms (default 500)."
-  [cell-name {:keys [max-attempts wait-ms]}]
+  [cell-name {:keys [max-attempts wait-ms]} rethrow?]
   (let [config (-> (RetryConfig/custom)
                    (.maxAttempts (or max-attempts 3))
                    (.waitDuration (Duration/ofMillis (or wait-ms 500)))
+                   (.retryOnException
+                    (reify Predicate
+                      (test [_ e] (nil? (control/signal rethrow? e)))))
                    (.build))]
     (Retry/of (str (name cell-name) "-retry") config)))
 
@@ -41,9 +45,12 @@
   "Builds a CircuitBreaker from config map.
    Config keys: :failure-rate (default 50), :wait-in-open-ms (default 60000),
    :sliding-window-size (default 100), :minimum-calls (default 10)."
-  [cell-name {:keys [failure-rate wait-in-open-ms sliding-window-size minimum-calls]}]
+  [cell-name {:keys [failure-rate wait-in-open-ms sliding-window-size minimum-calls]} rethrow?]
   (let [config (-> (CircuitBreakerConfig/custom)
                    (.failureRateThreshold (float (or failure-rate 50)))
+                   (.recordException
+                    (reify Predicate
+                      (test [_ e] (nil? (control/signal rethrow? e)))))
                    (.waitDurationInOpenState (Duration/ofMillis (or wait-in-open-ms 60000)))
                    (.slidingWindowSize (or sliding-window-size 100))
                    (.minimumNumberOfCalls (or minimum-calls 10))
@@ -149,10 +156,11 @@
         cb-cfg          (:circuit-breaker policies)
         bulkhead-cfg    (:bulkhead policies)
         rate-limiter-cfg (:rate-limiter policies)
+        rethrow?       (or (:rethrow? opts) (constantly false))
         ;; Build resilience4j instances (stateful — built once at compile time)
         tl    (when timeout-cfg (build-timeout cell-name timeout-cfg))
-        r     (when retry-cfg (build-retry cell-name retry-cfg))
-        cb    (when cb-cfg (build-circuit-breaker cell-name cb-cfg))
+        r     (when retry-cfg (build-retry cell-name retry-cfg rethrow?))
+        cb    (when cb-cfg (build-circuit-breaker cell-name cb-cfg rethrow?))
         bh    (when bulkhead-cfg (build-bulkhead cell-name bulkhead-cfg))
         rl    (when rate-limiter-cfg (build-rate-limiter cell-name rate-limiter-cfg))
         has-decorators? (or r cb bh rl)
@@ -183,13 +191,18 @@
                        :else
                        (invoke-handler-sync handler async? resources data async-timeout-ms)))
                    (catch Exception e
+                     (control/rethrow! rethrow? e)
                      (assoc data :mycelium/resilience-error
                             (classify-error cell-name e)))))]
     (fn
       ([resources data]
        (invoke resources data))
-      ([resources data callback _error-callback]
-       (future (callback (invoke resources data)))
+      ([resources data callback error-callback]
+       (future
+         (try
+           (callback (invoke resources data))
+           (catch Throwable e
+             (error-callback e))))
        nil)))))
 
 ;; ===== Validation =====

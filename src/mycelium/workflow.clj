@@ -4,6 +4,7 @@
             [clojure.string :as str]
             [malli.core :as m]
             [mycelium.cell :as cell]
+            [mycelium.control :as control]
             [mycelium.graph :as graph]
             [mycelium.resilience :as resilience]
             [mycelium.schema :as schema]
@@ -293,7 +294,7 @@
   "Builds a synthetic handler function for a join node.
    The handler runs member cells (parallel or sequential) with snapshot semantics,
    merges results, and collects errors."
-  [_join-name join-def cells-map]
+  [_join-name join-def cells-map rethrow?]
   (let [member-names (:cells join-def)
         strategy     (:strategy join-def :parallel)
         merge-fn     (:merge-fn join-def)
@@ -314,6 +315,7 @@
                                 :duration-ms dur-ms
                                 :status   :ok})
                              (catch Throwable e
+                               (control/rethrow! rethrow? e)
                                (let [dur-ms (/ (- (System/nanoTime) start-ns) 1e6)]
                                  {:name     name
                                   :cell-id  (:id cell)
@@ -878,7 +880,7 @@
   "Wraps a cell handler with try/catch. On error, returns data with
    :mycelium/error {:cell cell-name, :message msg}.
    Handles both sync (2-arity) and async (4-arity) handlers."
-  [handler cell-name async?]
+  [handler cell-name async? rethrow?]
   (let [make-error (fn [data e]
                      (assoc data :mycelium/error
                             {:cell    cell-name
@@ -888,18 +890,23 @@
         (try
           (handler resources data
                    callback
-                   (fn [e] (callback (make-error data e))))
+                   (fn [e]
+                     (if (control/signal rethrow? e)
+                       (error-callback e)
+                       (callback (make-error data e)))))
           (catch Throwable e
+            (control/rethrow! rethrow? e)
             (callback (make-error data e)))))
       (fn [resources data]
         (try
           (handler resources data)
           (catch Throwable e
+            (control/rethrow! rethrow? e)
             (make-error data e)))))))
 
 (defn- apply-error-group-wrapping
   "Wraps handlers of cells in error groups with try/catch error catching."
-  [state->cell error-groups]
+  [state->cell error-groups rethrow?]
   (if (empty? error-groups)
     state->cell
     (let [grouped-cells (set (mapcat :cells (vals error-groups)))]
@@ -907,7 +914,7 @@
                 (let [state-id (resolve-state-id cell-name)]
                   (if-let [cell (get acc state-id)]
                     (assoc acc state-id
-                           (update cell :handler wrap-handler-with-error-catch cell-name (:async? cell)))
+                           (update cell :handler wrap-handler-with-error-catch cell-name (:async? cell) rethrow?))
                     acc)))
               state->cell
               grouped-cells))))
@@ -1306,7 +1313,8 @@
    Returns the compiled (ready-to-run) FSM."
   ([workflow] (compile-workflow workflow {}))
   ([raw-workflow opts]
-   (let [{:keys [cells edges dispatches joins] :as workflow}
+   (let [rethrow? (or (:rethrow? opts) (constantly false))
+         {:keys [cells edges dispatches joins] :as workflow}
          (normalize-workflow raw-workflow)
          resolved (validate-workflow workflow opts)
          ;; Expand error groups before other processing.
@@ -1331,7 +1339,7 @@
          join-cell-specs (into {}
                                (map (fn [[join-name join-def]]
                                       (let [handler (build-join-handler
-                                                     join-name join-def resolved)
+                                                     join-name join-def resolved rethrow?)
                                             in-schema (build-join-input-schema
                                                        join-def resolved)]
                                         [(resolve-state-id join-name)
@@ -1362,7 +1370,8 @@
                                      (assoc acc state-id
                                             (update cell :handler
                                                     resilience/wrap-handler cell-name policies
-                                                    {:async? (:async? cell)}))
+                                                    {:async? (:async? cell)
+                                                     :rethrow? (:rethrow? opts)}))
                                      acc)))
                                state->cell
                                resilience-map)
@@ -1370,7 +1379,7 @@
          ;; Apply graph-level timeouts (wraps handlers with timeout logic)
          state->cell (apply-graph-timeouts state->cell timeouts-map)
          ;; Apply error group wrapping (try/catch → :mycelium/error)
-         state->cell (apply-error-group-wrapping state->cell error-groups)
+         state->cell (apply-error-group-wrapping state->cell error-groups rethrow?)
          ;; Apply workflow-level interceptors (wraps cell handlers)
          wf-interceptors (:interceptors workflow)
          state->cell (apply-workflow-interceptors state->cell cell-ids wf-interceptors)
@@ -1447,7 +1456,8 @@
                             (when-let [on-end (:on-end opts)]
                               {::fsm/end {:handler on-end}}))
                :opts {:pre  pre
-                      :post post}}
+                      :post post
+                      :rethrow? rethrow?}}
          ;; Static analysis: catch structural issues Maestro can detect
          analysis (fsm/analyze spec)]
      (when (seq (:no-path-to-end analysis))
