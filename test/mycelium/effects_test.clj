@@ -2,6 +2,7 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [mycelium.cell :as cell]
+            [mycelium.core :as myc]
             [mycelium.dev :as dev]
             [mycelium.manifest :as manifest]
             [mycelium.workflow :as wf]))
@@ -56,6 +57,15 @@
                 {:cells {:start :fx/a :next :fx/c}
                  :edges {:start {:go :next} :next :end}
                  :dispatches {:start [[:go (constantly true)]]}}))))))
+
+;; pre-compile is the public entry point; its warnings must not be dropped
+(deftest pre-compile-surfaces-compile-warnings
+  (reg! :fx/a {:pure true})
+  (reg! :fx/b {})
+  (is (= [{:type :undeclared-effects :cell :next :cell-id :fx/b}]
+         (:mycelium/compile-warnings
+          (myc/pre-compile {:cells {:start :fx/a :next :fx/b}
+                            :edges {:start :next :next :end}})))))
 
 (deftest workflow-effects-map
   (reg! :fx/a {:pure true})

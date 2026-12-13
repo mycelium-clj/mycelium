@@ -77,9 +77,12 @@
    (let [compiled-fsm (compile-workflow workflow-def opts)
          input-schema-raw (:input-schema workflow-def)
          input-schema-compiled (schema/compile-schema input-schema-raw opts)]
-     {:compiled-fsm         compiled-fsm
-      :input-schema-raw     input-schema-raw
-      :input-schema-compiled input-schema-compiled})))
+     (cond-> {:compiled-fsm         compiled-fsm
+              :input-schema-raw     input-schema-raw
+              :input-schema-compiled input-schema-compiled}
+       (:mycelium/compile-warnings compiled-fsm)
+       (assoc :mycelium/compile-warnings
+              (:mycelium/compile-warnings compiled-fsm))))))
 
 (defn- check-input-schema
   "Validates initial-data against a pre-compiled input schema.

@@ -1489,7 +1489,7 @@
   ([workflow-def opts]
    (let [resolved (validate-workflow workflow-def
                                      (assoc opts :skip-schema-chain? true))
-         {:keys [cells edges joins]} (normalize-workflow workflow-def)
+         {:keys [edges joins]} (normalize-workflow workflow-def)
          transforms (some-> (:transforms workflow-def) (resolve-transforms opts))]
      (schema-chain edges resolved (or joins {}) transforms))))
 
