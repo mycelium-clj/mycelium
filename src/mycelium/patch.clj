@@ -596,8 +596,11 @@
     {:added   (vec (sort-by str (remove #(contains? a %) (keys b))))
      :removed (vec (sort-by str (remove #(contains? b %) (keys a))))
      :changed (into (sorted-map-by #(compare (str %1) (str %2)))
-                    (keep (fn [k] (when (and (contains? b k) (not= (get a k) (get b k)))
-                                    [k (changed-fn (get a k) (get b k))])))
+                    (keep (fn [k]
+                            (when (and (contains? b k) (not= (get a k) (get b k)))
+                              (let [change (changed-fn (get a k) (get b k))]
+                                (when-not (and (map? change) (empty? change))
+                                  [k change])))))
                     (keys a))}))
 
 (defn diff-manifests

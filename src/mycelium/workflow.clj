@@ -660,9 +660,9 @@
     {:errors @errors :requires @requires :established @established}))
 
 (defn- validate-schema-chain!
-  "Throws on the first schema chain error — see `schema-chain`. The message
-   names the cell, the missing keys, and the path that reaches it lacking
-   them."
+  "Throws one exception containing every schema-chain error — see `schema-chain`.
+   The message names each cell, its missing keys, and the path that reaches it
+   lacking them."
   ([edges-map cells-map joins-map]
    (validate-schema-chain! edges-map cells-map joins-map nil))
   ([edges-map cells-map joins-map transforms]

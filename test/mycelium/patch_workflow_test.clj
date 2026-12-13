@@ -123,3 +123,10 @@
             :on-error nil
             :params {:depth 3}}
            (get-in result [:cells :audit])))))
+
+
+(deftest diff-treats-bare-and-equivalent-id-map-as-same-test
+  (let [promoted (assoc-in workflow [:cells :process] {:id :t/process})
+        diff (patch/diff-manifests workflow promoted)]
+    (is (true? (:same? diff)))
+    (is (= {} (get-in diff [:cells :changed])))))

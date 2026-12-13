@@ -538,8 +538,10 @@ Catch structural problems before any code runs:
 
 ;; Missing-key findings as data, each with its failing path
 (mycelium.workflow/schema-chain-report workflow-def)
-;; => {:start   {:available-before #{:x}, :adds #{:result}, :available-after #{:x :result}}
-;;     :process {:available-before #{:x :result}, :adds #{:total}, ...}}
+;; => {:errors [{:cell-name :process :missing-keys #{:total}
+;;               :path [:start :process] ...}]
+;;     :requires {:process #{:x}}
+;;     :established {:process #{:x :result}}}
 
 ;; Simple terminal paths; metadata contains cycle witnesses and truncation
 (dev/enumerate-paths workflow-def)
