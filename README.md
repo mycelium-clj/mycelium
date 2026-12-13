@@ -567,7 +567,7 @@ but only #{:http-request} available
 Pre and post interceptors validate every transition automatically:
 
 - **Pre**: validates input data against the cell's `:input` schema before the handler runs
-- **Post**: validates output data against `:output` schema, using the dispatch target to select per-transition schemas
+- **Post**: validates output data against `:output` schema, using Maestro's exact `:last-transition` label to select per-transition schemas
 
 Schema violations redirect to the error state with diagnostics attached at `:mycelium/schema-error`:
 
