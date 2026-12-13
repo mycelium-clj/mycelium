@@ -77,10 +77,11 @@
            {:name :to   :type :cell :required? true :doc "new cell name"}]}
 
    "add-cell"
-   {:doc  "Add a cell definition. Wire it with --edges, --after, or a set-edge op in the same patch."
+   {:doc  "Add a cell definition. Wire it with --edges, --after, or a set-edge op in the same patch. With only --id the cell names its registered handler; --doc, --input, --output, --on-error or --requires write an inline definition."
     :args [{:name :name       :type :cell        :required? true :doc "new cell name"}
            {:name :id         :type :keyword     :required? true :doc "handler id, e.g. app/validate"}
-           {:name :doc        :type :string      :required? true :doc "what the cell does"}
+           {:name :params     :type :edn         :doc "handler params: the cell becomes {:id .. :params ..}"}
+           {:name :doc        :type :string      :doc "what the cell does (makes the definition inline)"}
            {:name :input      :type :edn         :doc "input schema (default [:map])"}
            {:name :output     :type :edn         :doc "output schema (default [:map])"}
            {:name :on-error   :type :cell-or-nil :doc "error target cell (default nil)"}
@@ -380,14 +381,18 @@
                     {:op op}))))
 
 (defn- add-cell*
-  [m ctx {:keys [name id doc input output on-error requires edges dispatches after]}]
+  [m ctx {:keys [name id doc params input output on-error requires edges dispatches after] :as op}]
   (when (name-taken? m ctx name)
     (throw (name-taken-error (str "Cannot add " name) name)))
   (when after (require-raw-cell! m ctx after))
-  (let [def (cond-> {:id id :doc doc
-                     :schema {:input (or input [:map]) :output (or output [:map])}
-                     :on-error on-error}
-              requires (assoc :requires requires))
+  (let [inline? (or doc input output requires (contains? op :on-error))
+        def (cond
+              inline? (cond-> {:id id :doc doc
+                               :schema {:input (or input [:map]) :output (or output [:map])}
+                               :on-error on-error}
+                        requires (assoc :requires requires))
+              params  {:id id :params params}
+              :else   id)
         m   (assoc-in m [:cells name] def)]
     (if (:pipeline m)
       (do (when (or edges dispatches)
@@ -503,13 +508,19 @@
 (defn- set-cell-field*
   [m ctx {:keys [name field value] :as op}]
   (require-raw-cell! m ctx name)
-  (when (contains? op :expect)
-    (let [current (get-in m [:cells name field])]
+  (let [def     (get-in m [:cells name])
+        bare?   (keyword? def)
+        current (if bare? (when (= field :id) def) (get def field))]
+    (when (contains? op :expect)
       (when (not= (:expect op) current)
         (throw (ex-info (str "set-cell-field " name " " field ": expected " (pr-str (:expect op))
                              " but found " (pr-str current) " — re-read the cell and retry")
-                        {:cell name :field field :expected (:expect op) :current current})))))
-  (assoc-in m [:cells name field] value))
+                        {:cell name :field field :expected (:expect op) :current current}))))
+    (assoc-in m [:cells name]
+              (cond
+                (and bare? (= field :id)) value
+                bare?                     {:id def field value}
+                :else                     (assoc def field value)))))
 
 (defn- set-dispatches*
   [m ctx {:keys [name dispatches]}]
@@ -533,7 +544,7 @@
                          (str/join ", " (sort (keys op-registry))))
                     {:op op}))))
 
-(defn- validator
+(defn- manifest-validator
   [manifest-opts]
   (fn [m] (manifest/validate-manifest (manifest/expand-fragments m manifest-opts) manifest-opts)))
 
@@ -546,8 +557,11 @@
      :ops           — [{:op \"name\" ...} ...], see `ops`
      :expect-hash   — sha from `manifest-hash`; mismatch throws
      :fragment-dir  — directory for resolving fragment :ref paths
-     :manifest-opts — passed to validation (default {:strict? false})"
-  [m {:keys [expect-hash ops fragment-dir manifest-opts]
+     :manifest-opts — passed to validation (default {:strict? false})
+     :validator     — (fn [raw-manifest]) that throws to refuse, replacing the
+                      default manifest validator. Its return value supplies
+                      fragment-contributed cell context."
+  [m {:keys [expect-hash ops fragment-dir manifest-opts validator]
       :or   {manifest-opts {:strict? false}}}]
   (when expect-hash
     (let [current (manifest-hash m)]
@@ -557,7 +571,7 @@
                              " — re-read the manifest and re-apply")
                         {:expected expect-hash :current current})))))
   (binding [fragment/*fragment-dir* (or fragment-dir fragment/*fragment-dir*)]
-    (let [validate (validator manifest-opts)
+    (let [validate (or validator (manifest-validator manifest-opts))
           expanded (validate m)
           ctx      {:fragment-cells (set/difference (set (keys (:cells expanded)))
                                                     (set (keys (:cells m))))}
@@ -592,12 +606,15 @@
       :cells {:added :removed :changed {name {field [old new]}}}
       :edges {:added :removed :changed {from [old new]}}
       :dispatches {...same shape...}
-      :sections {key [old new]}}  ; every other top-level key that differs"
+      :sections {key [old new]}}  ; every other top-level key that differs
+   Bare-keyword cells are normalized to {:id keyword} for field-level diffs."
   [a b]
-  (let [cells      (keyed-diff (:cells a) (:cells b)
-                               (fn [x y] (into (sorted-map)
-                                               (keep (fn [f] (when (not= (get x f) (get y f)) [f [(get x f) (get y f)]])))
-                                               (distinct (concat (keys x) (keys y))))))
+  (let [cell-map   (fn [d] (if (keyword? d) {:id d} d))
+        cells      (keyed-diff (:cells a) (:cells b)
+                               (fn [x y] (let [x (cell-map x) y (cell-map y)]
+                                           (into (sorted-map)
+                                                 (keep (fn [f] (when (not= (get x f) (get y f)) [f [(get x f) (get y f)]])))
+                                                 (distinct (concat (keys x) (keys y)))))))
         edges      (keyed-diff (:edges a) (:edges b) vector)
         dispatches (keyed-diff (:dispatches a) (:dispatches b) vector)
         sections   (into (sorted-map)
