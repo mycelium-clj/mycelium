@@ -37,6 +37,8 @@ Register cells via `defmethod` on the `cell/cell-spec` multimethod:
 | `:schema` | yes | Map with `:input` (Malli schema) and `:output` (single schema or `[:per-transition {...}]` map) |
 | `:requires` | no | Vector of resource keys the handler needs (e.g. `[:db]`) |
 | `:async?` | no | Set to `true` for async handlers |
+| `:pure` | no | `true` declares a data-only transform; mutually exclusive with `:effects` |
+| `:effects` | no | Non-empty collection of keywords naming effects, e.g. `[:net :db]` |
 
 ## Handler Signature
 

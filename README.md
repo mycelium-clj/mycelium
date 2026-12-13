@@ -277,6 +277,8 @@ External dependencies are injected, never acquired by cells:
    :async?      true})
 ```
 
+Cells may declare `:pure true` for data-only transforms or `:effects [:net :db]` for side effects. These declarations are mutually exclusive, and effect names are arbitrary keywords. Undeclared legacy cells remain valid, but are never treated as pure and are listed under `:mycelium/compile-warnings` with type `:undeclared-effects`. Composed workflows are pure only when every child is pure; effectful children contribute the union of their effects, and an undeclared child keeps the wrapper undeclared.
+
 ### Parameterized Cells
 
 The same cell handler can be reused with different configuration by passing a map with `:id` and `:params` instead of a bare keyword:
