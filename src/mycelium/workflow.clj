@@ -4,6 +4,7 @@
             [clojure.string :as str]
             [malli.core :as m]
             [mycelium.cell :as cell]
+            [mycelium.graph :as graph]
             [mycelium.resilience :as resilience]
             [mycelium.schema :as schema]
             [mycelium.validation :as v]
@@ -915,100 +916,109 @@
 
 ;; ===== Constraint validation =====
 
-(defn- enumerate-workflow-paths
-  "Enumerates all paths from :start to terminal states.
-   Returns seq of paths, each a vector of cell-name keywords.
-   Each path also carries :terminal — the terminal state (:end, :error, :halt)."
-  [edges]
-  (loop [queue [[:start [] #{}]]
-         paths []]
-    (if (empty? queue)
-      paths
-      (let [[cell-name path-so-far visited] (first queue)
-            rest-queue (rest queue)]
-        (cond
-          (contains? #{:end :error :halt} cell-name)
-          (recur rest-queue (conj paths {:cells path-so-far :terminal cell-name}))
+(defn- path-violation
+  [message path]
+  {:message message :path path})
 
-          (contains? visited cell-name)
-          (recur rest-queue paths)
-
-          :else
-          (let [edge-def    (get edges cell-name)
-                new-visited (conj visited cell-name)
-                new-path    (conj path-so-far cell-name)]
-            (if (keyword? edge-def)
-              (recur (conj (vec rest-queue) [edge-def new-path new-visited])
-                     paths)
-              (let [next-items (mapv (fn [[_ target]]
-                                       [target new-path new-visited])
-                                     edge-def)]
-                (recur (into (vec rest-queue) next-items)
-                       paths)))))))))
+(defn- must-follow-cycle-violation
+  [{:keys [if then]} cycles]
+  (some (fn [{cycle-cells :cycle cells :cells :as witness}]
+          (when-not (some #(= then %) cycle-cells)
+            (let [unmet-indexes
+                  (keep-indexed
+                   (fn [index cell-name]
+                     (when (and (= if cell-name)
+                                (not (some #(= then %) (drop (inc index) cells))))
+                       index))
+                   cells)]
+              (when (seq unmet-indexes)
+                {:message (str "Constraint :must-follow violated: " if
+                               " can remain without a following " then
+                               " on cycle " cycle-cells " reached by " cells)
+                 :cycle witness}))))
+        cycles))
 
 (defn- check-constraint
-  "Checks a single constraint against all paths. Returns nil if satisfied,
-   or an error string describing the violation."
-  [constraint paths]
+  "Checks a single constraint against explored paths and cycles."
+  [constraint {:keys [paths cycles]}]
   (let [type (:type constraint)]
     (case type
       :must-follow
       (let [{:keys [if then]} constraint]
-        (some (fn [{:keys [cells]}]
-                (let [cell-set (set cells)]
-                  (when (contains? cell-set if)
-                    (let [if-idx (.indexOf (vec cells) if)
-                          after  (set (drop (inc if-idx) cells))]
-                      (when-not (contains? after then)
-                        (str "Constraint :must-follow violated: " if " appears on path "
-                             cells " but " then " does not follow it"))))))
-              paths))
+        (or (some (fn [{:keys [cells] :as path}]
+                    (when (contains? (set cells) if)
+                      (let [if-idx (.indexOf ^java.util.List (vec cells) if)
+                            after  (set (drop (inc if-idx) cells))]
+                        (when-not (contains? after then)
+                          (path-violation
+                           (str "Constraint :must-follow violated: " if
+                                " appears on path " cells " but " then
+                                " does not follow it")
+                           path)))))
+                  paths)
+            (must-follow-cycle-violation constraint cycles)))
 
       :must-precede
       (let [{:keys [cell before]} constraint]
-        (some (fn [{:keys [cells]}]
-                (let [cell-set (set cells)]
-                  (when (contains? cell-set before)
-                    (let [before-idx (.indexOf (vec cells) before)
-                          preceding  (set (take before-idx cells))]
-                      (when-not (contains? preceding cell)
-                        (str "Constraint :must-precede violated: " cell " must appear before "
-                             before " on path " cells " but does not"))))))
+        (some (fn [{:keys [cells] :as path}]
+                (when (contains? (set cells) before)
+                  (let [before-idx (.indexOf ^java.util.List (vec cells) before)
+                        preceding  (set (take before-idx cells))]
+                    (when-not (contains? preceding cell)
+                      (path-violation
+                       (str "Constraint :must-precede violated: " cell
+                            " must appear before " before " on path " cells
+                            " but does not")
+                       path)))))
               paths))
 
       :never-together
       (let [constraint-cells (set (:cells constraint))]
-        (some (fn [{:keys [cells]}]
+        (some (fn [{:keys [cells] :as path}]
                 (let [cell-set (set cells)
                       overlap  (set/intersection cell-set constraint-cells)]
                   (when (= (count overlap) (count constraint-cells))
-                    (str "Constraint :never-together violated: "
-                         (seq constraint-cells) " all appear on path " cells))))
+                    (path-violation
+                     (str "Constraint :never-together violated: "
+                          (seq constraint-cells) " all appear on path " cells)
+                     path))))
               paths))
 
       :always-reachable
       (let [target-cell (:cell constraint)
             end-paths   (filter #(= :end (:terminal %)) paths)]
         (when (seq end-paths)
-          (some (fn [{:keys [cells]}]
+          (some (fn [{:keys [cells] :as path}]
                   (when-not (contains? (set cells) target-cell)
-                    (str "Constraint :always-reachable violated: " target-cell
-                         " does not appear on path " cells " (which reaches :end)")))
+                    (path-violation
+                     (str "Constraint :always-reachable violated: " target-cell
+                          " does not appear on path " cells " (which reaches :end)")
+                     path)))
                 end-paths)))
 
-      ;; Unknown type
       (throw (ex-info (str "Unknown constraint type: " type)
                       {:constraint constraint})))))
 
 (defn- validate-constraints!
-  "Validates all constraints against enumerated workflow paths.
-   Throws on the first violation found."
-  [constraints edges]
+  "Validates all constraints against bounded graph exploration.
+   Throws on truncation, the first violation, or an unknown constraint."
+  [constraints edges opts]
   (when (seq constraints)
-    (let [paths (enumerate-workflow-paths edges)]
+    (let [max-states (or (:constraint-max-states opts) 10000)
+          exploration (graph/explore edges {:max-states max-states})]
+      (when (:truncated exploration)
+        (throw (ex-info (str "Constraint exploration truncated at " max-states
+                             " states; increase :constraint-max-states or simplify the graph")
+                        {:type :mycelium.constraint/exploration-truncated
+                         :max-states max-states
+                         :truncated true})))
       (doseq [constraint constraints]
-        (when-let [error (check-constraint constraint paths)]
-          (throw (ex-info error {:constraint constraint})))))))
+        (when-let [{:keys [message] :as error}
+                   (check-constraint constraint exploration)]
+          (throw (ex-info message
+                          (-> error
+                              (dissoc :message)
+                              (assoc :constraint constraint)))))))))
 
 (declare validate-transforms!)
 
@@ -1056,7 +1066,7 @@
        (when-let [timeouts (:timeouts raw-workflow)]
          (validate-timeouts! timeouts cells edges))
        (when-let [constraints (:constraints raw-workflow)]
-         (validate-constraints! constraints edges))
+         (validate-constraints! constraints edges opts))
        resolved))))
 
 (defn- validate-transform-spec!

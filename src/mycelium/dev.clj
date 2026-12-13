@@ -6,6 +6,7 @@
             [malli.generator :as mg]
             [malli.provider :as mp]
             [mycelium.cell :as cell]
+            [mycelium.graph :as graph]
             [mycelium.schema :as schema]
             [mycelium.validation :as v]
             [mycelium.workflow :as wf]
@@ -83,44 +84,18 @@
         cases))
 
 (defn enumerate-paths
-  "Enumerates all paths from :start to terminal states in a manifest.
-   Join nodes are treated as single steps (their internal members are not expanded).
-   Returns seq of paths, each a vector of {:cell :transition :target} (with optional :join? true)."
-  [{:keys [edges joins]}]
-  (let [terminal?  #{:end :error :halt}
-        join-names (set (keys (or joins {})))]
-    (loop [queue [[:start [] #{}]]
-           paths []]
-      (if (empty? queue)
-        paths
-        (let [[cell-name path-so-far visited] (first queue)
-              rest-queue (rest queue)]
-          (cond
-            (terminal? cell-name)
-            (recur rest-queue (conj paths path-so-far))
-
-            (contains? visited cell-name)
-            (recur rest-queue paths)
-
-            :else
-            (let [edge-def    (get edges cell-name)
-                  new-visited (conj visited cell-name)
-                  is-join?    (contains? join-names cell-name)]
-              (if (keyword? edge-def)
-                ;; Unconditional — use :unconditional as transition label
-                (let [step (cond-> {:cell cell-name :transition :unconditional :target edge-def}
-                             is-join? (assoc :join? true))]
-                  (recur (conj (vec rest-queue)
-                               [edge-def (conj path-so-far step) new-visited])
-                         paths))
-                ;; Map edges
-                (let [next-items (mapv (fn [[transition target]]
-                                         (let [step (cond-> {:cell cell-name :transition transition :target target}
-                                                      is-join? (assoc :join? true))]
-                                           [target (conj path-so-far step) new-visited]))
-                                       edge-def)]
-                  (recur (into (vec rest-queue) next-items)
-                         paths))))))))))
+  "Enumerates simple paths from :start to terminal states in a manifest.
+   Join nodes are treated as single steps. Returns a vector of paths, each a
+   vector of {:cell :transition :target} (with optional :join? true). Result
+   metadata contains :cycles and :truncated from bounded graph exploration.
+   opts accepts :max-states (default 10000)."
+  ([manifest]
+   (enumerate-paths manifest {}))
+  ([{:keys [edges joins]} opts]
+   (let [result (graph/explore edges
+                               (assoc opts :join-names (set (keys (or joins {})))))]
+     (with-meta (mapv :steps (:paths result))
+       (select-keys result [:cycles :truncated])))))
 
 (defn- dot-id
   "Converts a keyword name to a valid DOT identifier by quoting it."

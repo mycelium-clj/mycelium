@@ -693,7 +693,7 @@ Per-transition schemas are validated based on which dispatch matched. The schema
 
 ## Constraints
 
-Declare compile-time path invariants that are checked against all enumerated paths:
+Declare compile-time path invariants checked against terminal paths and cycle witnesses:
 
 ```clojure
 {:constraints [{:type :must-follow,      :if :flag-missing, :then :apply-tags}
@@ -704,14 +704,16 @@ Declare compile-time path invariants that are checked against all enumerated pat
 
 | Type | Meaning |
 |------|---------|
-| `:must-follow` | If `:if` cell appears on a path, `:then` cell must appear later on that path |
+| `:must-follow` | If `:if` runs, `:then` must follow; then-free cycles reachable from `:if` are violations |
 | `:must-precede` | `:cell` must appear before `:before` on every path containing `:before` |
 | `:never-together` | All listed `:cells` must never appear on the same path |
 | `:always-reachable` | `:cell` must appear on every path that reaches `:end` (ignores `:error`/`:halt` paths) |
 
 - Constraints reference **workflow cell names** (including join names), not join member cells or cell registry IDs
 - `:always-reachable` passes vacuously if no paths reach `:end` (all paths go to `:error`/`:halt`)
-- Violations throw at compile time with the specific path that violates the constraint
+- Violations throw at compile time with structured `:path` or `:cycle` evidence
+- `:must-precede`, `:never-together`, and `:always-reachable` retain finite-path safety semantics
+- Exploration defaults to 10,000 states; truncation throws, and `:constraint-max-states` in compilation options adjusts the limit
 
 ## Compile-Time Validation
 
@@ -722,7 +724,7 @@ Declare compile-time path invariants that are checked against all enumerated pat
 - **Reachability** — every cell and join must be reachable from `:start`
 - **Dispatch coverage** — every edge label must have a dispatch predicate, and vice versa
 - **Schema chain** — each cell's input keys must be available from upstream outputs (join-aware)
-- **Constraints** — path invariants checked against all enumerated paths (see Constraints)
+- **Constraints** — path invariants checked against bounded terminal-path and cycle exploration (see Constraints)
 - **Graph timeouts** — timeout cells exist, values are positive integers, cells have `:timeout` edge
 - **Error groups** — grouped cells exist, error handler exists, no cell in multiple groups
 - **Resilience validation** — policy keys valid, referenced cells exist, timeout-ms positive
@@ -788,8 +790,8 @@ Declare compile-time path invariants that are checked against all enumerated pat
                :dispatches [[:found (fn [d] (:profile d))]
                             [:not-found (fn [d] (:error d))]]}})
 
-;; Enumerate all paths from :start to terminal states
-(dev/enumerate-paths workflow-def)
+;; Enumerate simple terminal paths; metadata contains :cycles and :truncated
+(dev/enumerate-paths workflow-def {:max-states 10000})
 
 ;; Generate DOT graph for visualization
 (dev/workflow->dot workflow-def)

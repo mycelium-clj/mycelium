@@ -69,7 +69,8 @@
      :coerce?  — auto-coerce numeric types (int↔double)
      :propagate-keys? — auto-merge input keys into handler output (default true)
      :on-trace — callback (fn [trace-entry]) called after each cell completes
-     :malli/registry — local Malli registry captured during compilation"
+     :malli/registry — local Malli registry captured during compilation
+     :constraint-max-states — maximum graph states explored per constraint check (default 10000)"
   ([workflow-def] (pre-compile workflow-def {}))
   ([workflow-def opts]
    (let [compiled-fsm (compile-workflow workflow-def opts)
@@ -168,7 +169,8 @@
      :coerce?  — auto-coerce numeric types (int↔double)
      :propagate-keys? — auto-merge input keys into handler output (default true)
      :on-trace — callback (fn [trace-entry]) called after each cell completes
-     :malli/registry — local Malli registry captured during compilation"
+     :malli/registry — local Malli registry captured during compilation
+     :constraint-max-states — maximum graph states explored per constraint check (default 10000)"
   ([workflow-def]
    (run-workflow workflow-def {} {} {}))
   ([workflow-def resources]

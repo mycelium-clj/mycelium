@@ -553,4 +553,4 @@ Enforce structural invariants across all execution paths:
                {:type :always-reachable :cell :audit}]}
 ```
 
-Violations throw at compile time with the specific path that breaks the constraint.
+Violations throw at compile time with the specific path or cycle that breaks the constraint.

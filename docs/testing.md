@@ -118,12 +118,14 @@ Example app cells register via `defmethod` at namespace load time. If test fixtu
   (is (= "alice" (get-in (second trace) [:data :user-id]))))
 ```
 
-## Enumerating All Paths
+## Enumerating Terminal Paths
 
-Get all possible execution paths through a workflow:
+Get simple execution paths that reach terminal states. Cycle witnesses and a
+`:truncated` flag are available in the result metadata; exploration defaults to
+10,000 states and accepts `{:max-states n}`:
 
 ```clojure
-(dev/enumerate-paths manifest)
+(dev/enumerate-paths manifest {:max-states 20000})
 ;; => [[{:cell :start, :transition :success, :target :validate}
 ;;      {:cell :validate, :transition :authorized, :target :end}]
 ;;     [{:cell :start, :transition :failure, :target :error}]
