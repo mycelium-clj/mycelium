@@ -6,9 +6,25 @@
          metosin/malli       {:mvn/version "0.17.0"}
          org.clojure/data.json {:mvn/version "2.5.1"}
          rewrite-clj/rewrite-clj {:mvn/version "1.2.57"}
-         io.github.resilience4j/resilience4j-all {:mvn/version "2.3.0"}}
+         ;; jolt resolves no transitive deps from org.clojure/clojure, so
+         ;; spec.alpha (needed by malli.generator) is declared explicitly
+         org.clojure/spec.alpha {:mvn/version "0.5.238"}
+         org.clojure/core.specs.alpha {:mvn/version "0.4.74"}
+         io.github.jlt-commons/warden {:git/url "https://github.com/jlt-commons/warden.git"
+                                       :git/tag "v0.1.0"
+                                       :git/sha "ebdb2b76a3e58bb9e868db55aaf290e85271d8f3"}}
   :aliases
-  {:dev  {:extra-paths ["dev" "test" "examples"]
+  {;; jolt (Clojure on Chez Scheme) needs these to supply the java.time
+   ;; formatters malli uses and java.security.MessageDigest
+   :jolt {:extra-deps {io.github.jolt-lang/time {:git/url "https://github.com/jolt-lang/time.git"
+                                                 :git/tag "v0.0.20"
+                                                 :git/sha "e8940a9dd19391fedc85149f74f91d6850940ada"}
+                       io.github.jolt-lang/crypto {:git/url "https://github.com/jolt-lang/crypto.git"
+                                                   :git/tag "v0.6.0"
+                                                   :git/sha "98928b65d5a5ed2d643bf5b90e0abf4eeb881b44"}}}
+   :jolt-test {:extra-paths ["test"]
+               :main-opts ["-m" "mycelium.test-runner"]}
+   :dev  {:extra-paths ["dev" "test" "examples"]
           :extra-deps  {nrepl/nrepl {:mvn/version "1.3.0"}}}
    :cli  {:main-opts ["-m" "mycelium.cli"]}
    :test {:extra-paths ["test"]

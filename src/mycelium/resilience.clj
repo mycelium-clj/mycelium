@@ -1,121 +1,101 @@
 (ns mycelium.resilience
   "Resilience policies for Mycelium cells.
-   Wraps cell handlers with resilience4j circuit breakers, retries,
+   Wraps cell handlers with warden circuit breakers, retries,
    timeouts, bulkheads, and rate limiters."
   (:require [clojure.set :as set]
-            [mycelium.control :as control])
-  (:import [io.github.resilience4j.circuitbreaker CircuitBreaker CircuitBreakerConfig]
-           [io.github.resilience4j.retry Retry RetryConfig]
-           [io.github.resilience4j.timelimiter TimeLimiter TimeLimiterConfig]
-           [io.github.resilience4j.bulkhead Bulkhead BulkheadConfig]
-           [io.github.resilience4j.ratelimiter RateLimiter RateLimiterConfig]
-           [io.github.resilience4j.circuitbreaker CallNotPermittedException]
-           [io.github.resilience4j.bulkhead BulkheadFullException]
-           [io.github.resilience4j.ratelimiter RequestNotPermitted]
-           [java.time Duration]
-           [java.util.function Supplier Predicate]
-           [java.util.concurrent TimeoutException CompletableFuture]))
+            [mycelium.control :as control]
+            [warden.bulkhead :as bulkhead]
+            [warden.circuit-breaker :as circuit-breaker]
+            [warden.core :as warden]
+            [warden.rate-limiter :as rate-limiter]
+            [warden.retry :as retry]
+            [warden.time-limiter :as time-limiter]))
 
-;; ===== Config builders =====
+;; ===== Policy builders =====
 
 (defn- build-timeout
-  "Builds a TimeLimiter from config map.
+  "Builds a time limiter from config map.
    Config keys: :timeout-ms (required)."
   [cell-name {:keys [timeout-ms]}]
-  (let [config (-> (TimeLimiterConfig/custom)
-                   (.timeoutDuration (Duration/ofMillis timeout-ms))
-                   (.cancelRunningFuture true)
-                   (.build))]
-    (TimeLimiter/of (str (name cell-name) "-timeout") config)))
+  (time-limiter/time-limiter {:name            (str (name cell-name) "-timeout")
+                              :timeout-ms      timeout-ms
+                              :cancel-running? true}))
 
 (defn- build-retry
-  "Builds a Retry from config map.
+  "Builds a retry from config map.
    Config keys: :max-attempts (default 3), :wait-ms (default 500)."
   [cell-name {:keys [max-attempts wait-ms]} rethrow?]
-  (let [config (-> (RetryConfig/custom)
-                   (.maxAttempts (or max-attempts 3))
-                   (.waitDuration (Duration/ofMillis (or wait-ms 500)))
-                   (.retryOnException
-                    (reify Predicate
-                      (test [_ e] (nil? (control/signal rethrow? e)))))
-                   (.build))]
-    (Retry/of (str (name cell-name) "-retry") config)))
+  (retry/retry {:name                (str (name cell-name) "-retry")
+                :max-attempts        (or max-attempts 3)
+                :wait-ms             (or wait-ms 500)
+                :retry-on-exception? (fn [e] (nil? (control/signal rethrow? e)))}))
 
 (defn- build-circuit-breaker
-  "Builds a CircuitBreaker from config map.
+  "Builds a circuit breaker from config map.
    Config keys: :failure-rate (default 50), :wait-in-open-ms (default 60000),
    :sliding-window-size (default 100), :minimum-calls (default 10)."
   [cell-name {:keys [failure-rate wait-in-open-ms sliding-window-size minimum-calls]} rethrow?]
-  (let [config (-> (CircuitBreakerConfig/custom)
-                   (.failureRateThreshold (float (or failure-rate 50)))
-                   (.recordException
-                    (reify Predicate
-                      (test [_ e] (nil? (control/signal rethrow? e)))))
-                   (.waitDurationInOpenState (Duration/ofMillis (or wait-in-open-ms 60000)))
-                   (.slidingWindowSize (or sliding-window-size 100))
-                   (.minimumNumberOfCalls (or minimum-calls 10))
-                   (.build))]
-    (CircuitBreaker/of (str (name cell-name) "-cb") config)))
+  (circuit-breaker/circuit-breaker
+   {:name                   (str (name cell-name) "-cb")
+    :failure-rate-threshold (or failure-rate 50)
+    :record-exception?      (fn [e] (nil? (control/signal rethrow? e)))
+    :wait-in-open-ms        (or wait-in-open-ms 60000)
+    :sliding-window-size    (or sliding-window-size 100)
+    :minimum-calls          (or minimum-calls 10)}))
 
 (defn- build-bulkhead
-  "Builds a Bulkhead from config map.
+  "Builds a bulkhead from config map.
    Config keys: :max-concurrent (default 25), :max-wait-ms (default 0)."
   [cell-name {:keys [max-concurrent max-wait-ms]}]
-  (let [config (-> (BulkheadConfig/custom)
-                   (.maxConcurrentCalls (or max-concurrent 25))
-                   (.maxWaitDuration (Duration/ofMillis (or max-wait-ms 0)))
-                   (.build))]
-    (Bulkhead/of (str (name cell-name) "-bh") config)))
+  (bulkhead/bulkhead {:name                 (str (name cell-name) "-bh")
+                      :max-concurrent-calls (or max-concurrent 25)
+                      :max-wait-ms          (or max-wait-ms 0)}))
 
 (defn- build-rate-limiter
-  "Builds a RateLimiter from config map.
+  "Builds a rate limiter from config map.
    Config keys: :limit-for-period (default 50), :limit-refresh-period-ms (default 500),
    :timeout-ms (default 5000)."
   [cell-name {:keys [limit-for-period limit-refresh-period-ms timeout-ms]}]
-  (let [config (-> (RateLimiterConfig/custom)
-                   (.limitForPeriod (or limit-for-period 50))
-                   (.limitRefreshPeriod (Duration/ofMillis (or limit-refresh-period-ms 500)))
-                   (.timeoutDuration (Duration/ofMillis (or timeout-ms 5000)))
-                   (.build))]
-    (RateLimiter/of (str (name cell-name) "-rl") config)))
+  (rate-limiter/rate-limiter {:name                    (str (name cell-name) "-rl")
+                              :limit-for-period        (or limit-for-period 50)
+                              :limit-refresh-period-ms (or limit-refresh-period-ms 500)
+                              :timeout-ms              (or timeout-ms 5000)}))
 
 ;; ===== Error classification =====
 
+(def ^:private warden-error-types
+  {:timeout               :timeout
+   :call-not-permitted    :circuit-open
+   :bulkhead-full         :bulkhead-full
+   :request-not-permitted :rate-limited})
+
+(defn- root-cause
+  "Unwraps ExecutionException wrappers."
+  [^Throwable e]
+  (if (and (instance? java.util.concurrent.ExecutionException e) (ex-cause e))
+    (recur (ex-cause e))
+    e))
+
 (defn- classify-error
-  "Classifies a resilience4j exception into a :mycelium/resilience-error map."
+  "Classifies a resilience failure into a :mycelium/resilience-error map."
   [cell-name ^Throwable e]
-  (let [cause (if (instance? java.util.concurrent.ExecutionException e)
-                (.getCause e)
-                e)]
-    (cond
-      (instance? TimeoutException cause)
-      {:type :timeout :cell cell-name :message (.getMessage cause)}
-
-      (instance? CallNotPermittedException cause)
-      {:type :circuit-open :cell cell-name :message (.getMessage cause)}
-
-      (instance? BulkheadFullException cause)
-      {:type :bulkhead-full :cell cell-name :message (.getMessage cause)}
-
-      (instance? RequestNotPermitted cause)
-      {:type :rate-limited :cell cell-name :message (.getMessage cause)}
-
-      :else
-      {:type :unknown :cell cell-name :message (.getMessage cause)
+  (let [cause (root-cause e)]
+    (if-let [type (warden-error-types (warden/error-kind cause))]
+      {:type type :cell cell-name :message (ex-message cause)}
+      {:type :unknown :cell cell-name :message (ex-message cause)
        :exception-type (str (type cause))})))
 
 ;; ===== Handler wrapping =====
 
 (defn- wrap-with-decorators
-  "Wraps a Supplier with non-timeout resilience decorators using static decorator methods.
-   Each decorator is a pure function: (instance, Supplier) → Supplier.
+  "Wraps a thunk with non-timeout resilience policies.
    Applied innermost-first: circuit-breaker → bulkhead → rate-limiter → retry (outermost)."
-  ^Supplier [^Supplier supplier {:keys [circuit-breaker retry bulkhead rate-limiter]}]
-  (let [s (if circuit-breaker (CircuitBreaker/decorateSupplier circuit-breaker supplier) supplier)
-        s (if bulkhead        (Bulkhead/decorateSupplier bulkhead s) s)
-        s (if rate-limiter    (RateLimiter/decorateSupplier rate-limiter s) s)
-        s (if retry           (Retry/decorateSupplier retry s) s)]
-    s))
+  [thunk {:keys [circuit-breaker retry bulkhead rate-limiter]}]
+  (let [f (if circuit-breaker #(circuit-breaker/execute circuit-breaker thunk) thunk)
+        f (if bulkhead        (let [g f] #(bulkhead/execute bulkhead g)) f)
+        f (if rate-limiter    (let [g f] #(rate-limiter/execute rate-limiter g)) f)
+        f (if retry           (let [g f] #(retry/execute retry g)) f)]
+    f))
 
 (def ^:private default-async-timeout-ms
   "Default timeout in ms for blocking on async handler promises."
@@ -157,7 +137,7 @@
         bulkhead-cfg    (:bulkhead policies)
         rate-limiter-cfg (:rate-limiter policies)
         rethrow?       (or (:rethrow? opts) (constantly false))
-        ;; Build resilience4j instances (stateful — built once at compile time)
+        ;; Build warden instances (stateful — built once at compile time)
         tl    (when timeout-cfg (build-timeout cell-name timeout-cfg))
         r     (when retry-cfg (build-retry cell-name retry-cfg rethrow?))
         cb    (when cb-cfg (build-circuit-breaker cell-name cb-cfg rethrow?))
@@ -166,30 +146,14 @@
         has-decorators? (or r cb bh rl)
         async? (:async? opts)
         async-timeout-ms (:async-timeout-ms policies)
-        make-supplier (fn [resources data]
-                        (reify Supplier
-                          (get [_] (invoke-handler-sync handler async? resources data async-timeout-ms))))
         decorators {:circuit-breaker cb :retry r :bulkhead bh :rate-limiter rl}
         invoke (fn [resources data]
                  (try
-                   (let [supplier (make-supplier resources data)]
-                     (cond
-                       (and tl has-decorators?)
-                       (let [decorated (wrap-with-decorators supplier decorators)
-                             future-supplier (reify Supplier
-                                               (get [_] (CompletableFuture/supplyAsync decorated)))]
-                         (.executeFutureSupplier tl future-supplier))
-
-                       tl
-                       (let [future-supplier (reify Supplier
-                                               (get [_] (CompletableFuture/supplyAsync supplier)))]
-                         (.executeFutureSupplier tl future-supplier))
-
-                       has-decorators?
-                       (.get (wrap-with-decorators supplier decorators))
-
-                       :else
-                       (invoke-handler-sync handler async? resources data async-timeout-ms)))
+                   (let [thunk #(invoke-handler-sync handler async? resources data async-timeout-ms)
+                         thunk (if has-decorators? (wrap-with-decorators thunk decorators) thunk)]
+                     (if tl
+                       (time-limiter/execute tl thunk)
+                       (thunk)))
                    (catch Exception e
                      (control/rethrow! rethrow? e)
                      (assoc data :mycelium/resilience-error

@@ -361,7 +361,7 @@
                            :fallback :end}
                    :dispatches {:start [[:failed (fn [d] (some? (:mycelium/resilience-error d)))]
                                         [:done   (fn [d] (nil? (:mycelium/resilience-error d)))]]}
-                   ;; No resilience4j timeout — only retry. The async-timeout-ms
+                   ;; No :timeout policy — only retry. The async-timeout-ms
                    ;; controls the inner promise deref timeout.
                    :resilience {:start {:async-timeout-ms 100
                                         :retry {:max-attempts 1 :wait-ms 10}}}}
