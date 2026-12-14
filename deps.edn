@@ -9,7 +9,6 @@
          ;; jolt resolves no transitive deps from org.clojure/clojure, so
          ;; spec.alpha (needed by malli.generator) is declared explicitly
          org.clojure/spec.alpha {:mvn/version "0.5.238"}
-         org.clojure/core.specs.alpha {:mvn/version "0.4.74"}
          io.github.jlt-commons/warden {:git/url "https://github.com/jlt-commons/warden.git"
                                        :git/tag "v0.1.0"
                                        :git/sha "ebdb2b76a3e58bb9e868db55aaf290e85271d8f3"}}
