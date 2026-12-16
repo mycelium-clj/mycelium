@@ -158,7 +158,7 @@ Params are injected as `:mycelium/params` in data before the handler runs. Acces
 
 ## Resilience Policies
 
-Wrap cells with resilience4j policies via `:resilience`:
+Wrap cells with warden resilience policies via `:resilience`:
 
 ```clojure
 {:cells {:start :api/call, :fallback :ui/error}
@@ -265,7 +265,7 @@ src/mycelium/
   cell.clj         Cell registry (multimethod)
   schema.clj       Malli pre/post interceptors
   workflow.clj      DSL → Maestro compiler
-  resilience.clj   resilience4j wrapper (timeout, retry, CB, bulkhead, rate limiter)
+  resilience.clj   warden wrapper (timeout, retry, CB, bulkhead, rate limiter)
   compose.clj      Hierarchical workflow nesting
   manifest.clj     EDN manifest loading, cell briefs
   middleware.clj   Ring middleware

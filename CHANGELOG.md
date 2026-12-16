@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Runs on jolt
+
+Mycelium now runs on [jolt](https://github.com/jolt-lang/jolt) (Clojure on
+Chez Scheme) as well as the JVM.
+
+- Resilience policies are built on
+  [warden](https://github.com/jlt-commons/warden), a Clojure port of the
+  resilience4j primitives, instead of the resilience4j Java library. The
+  `:resilience` configuration, the `:mycelium/resilience-error` map and the
+  policy defaults are unchanged. A timed-out handler is now interrupted.
+- `org.clojure/spec.alpha` is declared explicitly (jolt does not pull it in
+  through `org.clojure/clojure`, and `malli.generator` needs it).
+- New aliases: `:jolt` adds jolt-lang/time and jolt-lang/crypto, which
+  provide the `java.time` formatters and `MessageDigest` on jolt, and
+  `:jolt-test` runs the suite without kaocha: `jolt -M:jolt:jolt-test`.
+
 ### Feature: agent CLI (`myc`)
 
 Scoped reads, checked edits, and version-matched skills over EDN manifests —

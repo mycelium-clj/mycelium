@@ -20,6 +20,11 @@ See [Managing Complexity with Mycelium](https://yogthos.net/posts/2026-02-25-ai-
                                     :git/sha "..."}}}
 ```
 
+Mycelium also runs on [jolt](https://github.com/jolt-lang/jolt) (Clojure on Chez Scheme). There, add
+[jolt-lang/time](https://github.com/jolt-lang/time) and [jolt-lang/crypto](https://github.com/jolt-lang/crypto)
+to your deps: they provide the `java.time` formatters malli uses and `MessageDigest`. The `:jolt` alias in
+this repo's `deps.edn` has the coordinates, and `jolt -M:jolt:jolt-test` runs the test suite.
+
 ### Define Cells
 
 A cell is a function with schema contracts, registered via `defmethod`:
@@ -419,7 +424,7 @@ Each join produces a single trace entry with a `:join-traces` vector containing 
 
 ## Resilience Policies
 
-Cells can be wrapped with [resilience4j](https://github.com/resilience4j/resilience4j) policies — timeouts, retries, circuit breakers, bulkheads, and rate limiters — via the `:resilience` key in a workflow definition:
+Cells can be wrapped with [warden](https://github.com/jlt-commons/warden) policies (a Clojure port of resilience4j that runs on the JVM and on [jolt](https://github.com/jolt-lang/jolt)) — timeouts, retries, circuit breakers, bulkheads, and rate limiters — via the `:resilience` key in a workflow definition:
 
 ```clojure
 (myc/run-workflow
@@ -473,7 +478,7 @@ Circuit breakers and rate limiters track state across calls. Use `pre-compile` +
 | Rate Limiter | `:rate-limiter` | `:limit-for-period`, `:limit-refresh-period-ms`, `:timeout-ms` | 50, 500, 5000 |
 | Async Timeout | `:async-timeout-ms` | (integer, ms) | 30000 |
 
-`:async-timeout-ms` controls how long the resilience wrapper waits for an async cell's promise to resolve. It is independent of the resilience4j `:timeout` policy.
+`:async-timeout-ms` controls how long the resilience wrapper waits for an async cell's promise to resolve. It is independent of the `:timeout` policy.
 
 ## Halt & Resume (Human-in-the-Loop)
 
@@ -1007,7 +1012,7 @@ mycelium/
 │   ├── cell.clj          ;; Cell registry (multimethod-based)
 │   ├── schema.clj        ;; Malli pre/post interceptors
 │   ├── workflow.clj      ;; DSL → Maestro compiler
-│   ├── resilience.clj    ;; resilience4j wrapper (timeout, retry, CB, bulkhead, rate limiter)
+│   ├── resilience.clj    ;; warden wrapper (timeout, retry, CB, bulkhead, rate limiter)
 │   ├── compose.clj       ;; Hierarchical workflow nesting
 │   ├── manifest.clj      ;; EDN manifest loading, cell briefs
 │   ├── middleware.clj     ;; Ring middleware for workflow execution

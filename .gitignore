@@ -8,3 +8,4 @@ target/
 *.db
 *.db-shm
 *.db-wal
+.jolt/

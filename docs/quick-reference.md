@@ -551,7 +551,7 @@ Params are injected as `:mycelium/params` in the data map and cleaned up after e
 
 ## Resilience Policies
 
-Wrap cells with [resilience4j](https://github.com/resilience4j/resilience4j) policies via `:resilience`:
+Wrap cells with [warden](https://github.com/jlt-commons/warden) policies via `:resilience`:
 
 ```clojure
 {:cells {:start :api/call, :fallback :ui/error}
@@ -572,7 +572,7 @@ When triggered, handler returns data with `:mycelium/resilience-error` (map with
 
 Stateful policies (circuit breaker, rate limiter) require `pre-compile` + `run-compiled` to share state across calls.
 
-`:async-timeout-ms` controls how long the resilience wrapper waits for an async handler's promise (default 30s). Independent of the resilience4j `:timeout` policy.
+`:async-timeout-ms` controls how long the resilience wrapper waits for an async handler's promise (default 30s). Independent of the `:timeout` policy.
 
 ## Manifest Loading
 

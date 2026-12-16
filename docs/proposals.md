@@ -116,7 +116,7 @@ When `:fetch-tags` exceeds 5000ms, the framework injects `:mycelium/timeout true
 
 ### Interaction with Resilience Policies
 
-This is distinct from resilience4j `:timeout` policies (which wrap the handler with a resilience4j `TimeLimiter`). Graph-level timeouts are about **routing** — they redirect to an alternative cell. Resilience timeouts are about **error handling** — they produce `:mycelium/resilience-error`. Both can coexist: resilience timeout catches within the cell, graph timeout routes around it.
+This is distinct from resilience `:timeout` policies (which wrap the handler with a warden time limiter). Graph-level timeouts are about **routing** — they redirect to an alternative cell. Resilience timeouts are about **error handling** — they produce `:mycelium/resilience-error`. Both can coexist: resilience timeout catches within the cell, graph timeout routes around it.
 
 ### Scope
 
